@@ -1,11 +1,13 @@
 import { buildApp } from './app.js';
 import { env } from './config/env.js';
 import { runMigrations } from './db/migrate.js';
+import { ensureAdmin } from './modules/auth/service.js';
 import { closeDb } from './lib/db.js';
 import { closeRedis } from './lib/redis.js';
 
 async function main(): Promise<void> {
   await runMigrations((msg) => console.log(msg));
+  await ensureAdmin();
   const app = await buildApp();
 
   const shutdown = async (signal: string) => {

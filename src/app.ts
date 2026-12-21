@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { env } from './config/env.js';
 import { registerDocs } from './lib/docs.js';
 import { registerErrorHandling } from './lib/errors.js';
+import { registerAuth } from './modules/auth/plugin.js';
+import { authRoutes } from './modules/auth/routes.js';
 import { systemRoutes } from './modules/system.routes.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
@@ -31,7 +33,10 @@ export async function buildApp(): Promise<FastifyInstance> {
   registerErrorHandling(app);
   await registerDocs(app);
 
+  await app.register(registerAuth);
+
   await app.register(systemRoutes);
+  await app.register(authRoutes, { prefix: '/api/auth' });
 
   return app;
 }
