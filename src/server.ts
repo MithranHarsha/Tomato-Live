@@ -1,13 +1,26 @@
-import Fastify from 'fastify';
+import { buildApp } from './app.js';
+import { env } from './config/env.js';
+import { runMigrations } from './db/migrate.js';
+import { closeDb } from './lib/db.js';
+import { closeRedis } from './lib/redis.js';
 
-const app = Fastify({ logger: true });
+async function main(): Promise<void> {
+  await runMigrations((msg) => console.log(msg));
+  const app = await buildApp();
 
-app.get('/health', async () => ({ status: 'ok' }));
+  const shutdown = async (signal: string) => {
+    app.log.info({ signal }, 'shutting down');
+    await app.close();
+    await Promise.allSettled([closeDb(), closeRedis()]);
+    process.exit(0);
+  };
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
-const port = Number(process.env.PORT ?? 3000);
-const host = process.env.HOST ?? '0.0.0.0';
+  await app.listen({ port: env.PORT, host: env.HOST });
+}
 
-app.listen({ port, host }).catch((err) => {
-  app.log.error(err);
+main().catch((err) => {
+  console.error(err);
   process.exit(1);
 });

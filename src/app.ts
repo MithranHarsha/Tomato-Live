@@ -1,0 +1,37 @@
+import Fastify, { type FastifyInstance } from 'fastify';
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { randomUUID } from 'node:crypto';
+import { env } from './config/env.js';
+import { registerDocs } from './lib/docs.js';
+import { registerErrorHandling } from './lib/errors.js';
+import { systemRoutes } from './modules/system.routes.js';
+
+export async function buildApp(): Promise<FastifyInstance> {
+  const app = Fastify({
+    logger:
+      env.NODE_ENV === 'test'
+        ? false
+        : {
+            level: env.LOG_LEVEL,
+            ...(env.NODE_ENV === 'development'
+              ? { transport: { target: 'pino-pretty', options: { translateTime: 'HH:MM:ss' } } }
+              : {}),
+          },
+    genReqId: (req) => (req.headers['x-request-id'] as string | undefined) ?? randomUUID(),
+    trustProxy: true,
+  }).withTypeProvider<ZodTypeProvider>();
+
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
+
+  app.addHook('onSend', async (req, reply) => {
+    reply.header('x-request-id', req.id);
+  });
+
+  registerErrorHandling(app);
+  await registerDocs(app);
+
+  await app.register(systemRoutes);
+
+  return app;
+}
