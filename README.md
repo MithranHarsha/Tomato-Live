@@ -37,3 +37,42 @@ docker compose up -d
 npm install
 npm run dev
 ```
+
+Migrations run automatically on startup (`npm run migrate` runs them on demand).
+API docs are served at http://localhost:3000/docs (OpenAPI JSON at `/docs/json`).
+
+## Tests
+
+```bash
+createdb tomato_live_test   # once
+npm test
+```
+
+Integration tests run against `TEST_DATABASE_URL` and Redis database 1.
+
+## Authentication
+
+`POST /api/auth/register` and `POST /api/auth/login` return a JWT. Send it as
+`Authorization: Bearer <token>`. Roles are `customer`, `restaurant`, `rider` and
+`admin`; the admin account is created on startup from `ADMIN_EMAIL` / `ADMIN_PASSWORD`.
+
+## Errors
+
+Every error uses one shape:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Request validation failed",
+    "details": [{ "path": "body.email", "message": "Invalid email address" }],
+    "request_id": "6f1c..."
+  }
+}
+```
+
+## Test hooks
+
+Set `EVAL_HOOKS_ENABLED=true` to enable `POST /api/eval/actors`, which creates
+riders, restaurants and customers scattered within 2 km of `near` and returns a
+token for each. When disabled, `/api/eval/*` returns 404.

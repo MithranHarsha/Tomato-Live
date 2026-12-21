@@ -6,6 +6,7 @@ import { registerDocs } from './lib/docs.js';
 import { registerErrorHandling } from './lib/errors.js';
 import { registerAuth } from './modules/auth/plugin.js';
 import { authRoutes } from './modules/auth/routes.js';
+import { evalRoutes } from './modules/eval/routes.js';
 import { systemRoutes } from './modules/system.routes.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
@@ -37,6 +38,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   await app.register(systemRoutes);
   await app.register(authRoutes, { prefix: '/api/auth' });
+  await app.register(evalRoutes, { prefix: '/api/eval' });
 
   return app;
 }
