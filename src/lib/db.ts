@@ -1,7 +1,7 @@
 import pg from 'pg';
 import { env } from '../config/env.js';
 
-// Return BIGINT/NUMERIC as JS numbers where safe; money is stored as integer paise.
+// Return BIGINT/NUMERIC as JS numbers where safe; money is stored as integer minor units.
 pg.types.setTypeParser(pg.types.builtins.INT8, (v) => Number(v));
 pg.types.setTypeParser(pg.types.builtins.NUMERIC, (v) => Number(v));
 

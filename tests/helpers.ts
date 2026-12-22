@@ -27,3 +27,20 @@ export async function createActors(
   if (res.statusCode !== 200) throw new Error(`eval actors failed: ${res.statusCode} ${res.body}`);
   return res.json();
 }
+
+export const sampleOrder = (restaurantId: string) => ({
+  restaurant_id: restaurantId,
+  items: [
+    { name: 'Masala Dosa', quantity: 2, price: 89.5 },
+    { name: 'Filter Coffee', quantity: 1, price: 19.99 },
+  ],
+});
+
+export function postOrder(app: FastifyInstance, token: string, key: string, payload: object) {
+  return app.inject({
+    method: 'POST',
+    url: '/api/orders',
+    headers: { ...bearer(token), 'idempotency-key': key },
+    payload,
+  });
+}

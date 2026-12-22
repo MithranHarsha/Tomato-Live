@@ -1,5 +1,5 @@
 import jwt from '@fastify/jwt';
-import type { FastifyInstance, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
+import type { FastifyInstance, FastifyRequest, onRequestAsyncHookHandler } from 'fastify';
 import fp from 'fastify-plugin';
 import { env } from '../../config/env.js';
 import { forbidden, unauthorized } from '../../lib/errors.js';
@@ -21,6 +21,8 @@ async function authPlugin(app: FastifyInstance): Promise<void> {
 
 export const registerAuth = fp(authPlugin, { name: 'auth' });
 
+// The guards below are onRequest hooks: callers are authenticated before their input is validated.
+
 /** Verifies the bearer token. SSE clients may pass it as ?token= since EventSource cannot set headers. */
 async function verify(req: FastifyRequest): Promise<void> {
   const queryToken = (req.query as Record<string, unknown> | undefined)?.token;
@@ -35,12 +37,12 @@ async function verify(req: FastifyRequest): Promise<void> {
   }
 }
 
-export const authenticate: preHandlerAsyncHookHandler = async (req) => {
+export const authenticate: onRequestAsyncHookHandler = async (req) => {
   await verify(req);
 };
 
 /** Requires a valid token whose role is one of `roles`. Admin is always allowed. */
-export function requireRole(...roles: Role[]): preHandlerAsyncHookHandler {
+export function requireRole(...roles: Role[]): onRequestAsyncHookHandler {
   return async (req) => {
     await verify(req);
     if (req.user.role !== 'admin' && !roles.includes(req.user.role)) {
