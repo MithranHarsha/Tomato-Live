@@ -8,7 +8,7 @@ import { changeStatus, createOrder, getOrderFor } from './service.js';
 
 export const orderRoutes: FastifyPluginAsyncZod = async (app) => {
   app.post(
-    '/',
+    '',
     {
       onRequest: requireRole('customer'),
       schema: {
