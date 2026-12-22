@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import { query, withTransaction } from '../../lib/db.js';
-import { conflict, notFound, unprocessable } from '../../lib/errors.js';
+import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors.js';
 import type { Point } from '../../lib/geo.js';
 import { toMinor } from '../../lib/money.js';
-import { findOrderByKey, insertEvent, type OrderRow } from './repository.js';
+import type { AuthUser } from '../auth/types.js';
+import { findOrder, findOrderByKey, insertEvent, lockOrder, type OrderRow } from './repository.js';
 import type { CreateOrderInput } from './schemas.js';
+import { assertTransition, isTerminal, type OrderStatus } from './state-machine.js';
 
 // Validation emits fields in schema order, so equal requests always hash equally.
 const hashRequest = (input: CreateOrderInput) => createHash('sha256').update(JSON.stringify(input)).digest('hex');
@@ -93,4 +95,63 @@ export async function createOrder(
   if (!winner) throw conflict('Order creation is in progress, retry shortly', 'IDEMPOTENCY_CONFLICT');
   assertSameRequest(winner, hash);
   return { order: winner, replayed: true };
+}
+
+/** Orders are visible to their customer, restaurant and assigned rider, plus admins. */
+export function assertParticipant(order: OrderRow, user: AuthUser): void {
+  const isParticipant =
+    user.role === 'admin' || [order.customer_id, order.restaurant_id, order.rider_id].includes(user.sub);
+  if (!isParticipant) throw forbidden('You are not part of this order');
+}
+
+export async function getOrderFor(user: AuthUser, id: string): Promise<OrderRow> {
+  const order = await findOrder(id);
+  if (!order) throw notFound('Order not found', 'ORDER_NOT_FOUND');
+  assertParticipant(order, user);
+  return order;
+}
+
+/**
+ * Moves an order to a new status. The row stays locked from check to write, so of
+ * several racing requests only the first sees the old status; the rest are illegal.
+ *
+ * Lock order is always order row, then rider row, to avoid deadlocks.
+ */
+export async function changeStatus(
+  user: AuthUser,
+  id: string,
+  to: OrderStatus,
+  reason?: string,
+): Promise<OrderRow> {
+  return withTransaction(async (client) => {
+    const order = await lockOrder(id, client);
+    if (!order) throw notFound('Order not found', 'ORDER_NOT_FOUND');
+    assertParticipant(order, user);
+    assertTransition(order.status, to, user.role);
+
+    if (to === 'ACCEPTED' && order.payment_status !== 'PAID') {
+      throw conflict('Order cannot be accepted until payment succeeds', 'PAYMENT_REQUIRED');
+    }
+    if (to === 'PICKED_UP' && !order.rider_id) {
+      throw conflict('Order has no assigned rider yet', 'NO_RIDER_ASSIGNED');
+    }
+
+    const { rows } = await query<OrderRow>(
+      'UPDATE orders SET status = $2, updated_at = now() WHERE id = $1 RETURNING *',
+      [id, to],
+      client,
+    );
+    if (isTerminal(to) && order.rider_id) {
+      await query('UPDATE riders SET active_orders = active_orders - 1 WHERE id = $1', [order.rider_id], client);
+    }
+    await insertEvent(client, {
+      orderId: id,
+      from: order.status,
+      to,
+      actorId: user.sub,
+      actorRole: user.role,
+      reason,
+    });
+    return rows[0]!;
+  });
 }

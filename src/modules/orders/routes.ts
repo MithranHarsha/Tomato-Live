@@ -1,9 +1,10 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { ErrorResponseSchema, forbidden } from '../../lib/errors.js';
-import { requireRole } from '../auth/plugin.js';
+import { IdParams } from '../../lib/schemas.js';
+import { authenticate, requireRole } from '../auth/plugin.js';
 import { presentOrder } from './repository.js';
-import { CreateOrderBody, IdempotencyHeaders, OrderSchema } from './schemas.js';
-import { createOrder } from './service.js';
+import { ChangeStatusBody, CreateOrderBody, IdempotencyHeaders, OrderSchema } from './schemas.js';
+import { changeStatus, createOrder, getOrderFor } from './service.js';
 
 export const orderRoutes: FastifyPluginAsyncZod = async (app) => {
   app.post(
@@ -37,5 +38,52 @@ export const orderRoutes: FastifyPluginAsyncZod = async (app) => {
       if (replayed) reply.header('idempotency-replayed', 'true');
       return reply.status(201).send(await presentOrder(order));
     },
+  );
+  app.get(
+    '/:id',
+    {
+      onRequest: authenticate,
+      schema: {
+        tags: ['orders'],
+        summary: 'Get an order',
+        description: 'Visible to the customer, the restaurant, the assigned rider and admins.',
+        security: [{ bearerAuth: [] }],
+        params: IdParams,
+        response: {
+          200: OrderSchema,
+          400: ErrorResponseSchema,
+          401: ErrorResponseSchema,
+          403: ErrorResponseSchema,
+          404: ErrorResponseSchema,
+        },
+      },
+    },
+    async (req) => presentOrder(await getOrderFor(req.user, req.params.id)),
+  );
+
+  app.post(
+    '/:id/status',
+    {
+      onRequest: authenticate,
+      schema: {
+        tags: ['orders'],
+        summary: 'Move an order to its next status',
+        description:
+          'PLACED -> ACCEPTED -> READY by the restaurant, READY -> PICKED_UP -> DELIVERED by the assigned rider. ' +
+          'Customers can cancel while PLACED; restaurants can cancel until pickup. Illegal moves return 409.',
+        security: [{ bearerAuth: [] }],
+        params: IdParams,
+        body: ChangeStatusBody,
+        response: {
+          200: OrderSchema,
+          400: ErrorResponseSchema,
+          401: ErrorResponseSchema,
+          403: ErrorResponseSchema,
+          404: ErrorResponseSchema,
+          409: ErrorResponseSchema,
+        },
+      },
+    },
+    async (req) => presentOrder(await changeStatus(req.user, req.params.id, req.body.status, req.body.reason)),
   );
 };

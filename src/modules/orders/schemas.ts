@@ -19,6 +19,11 @@ export const CreateOrderBody = z.object({
 });
 export type CreateOrderInput = z.infer<typeof CreateOrderBody>;
 
+export const ChangeStatusBody = z.object({
+  status: z.enum(ORDER_STATUSES),
+  reason: z.string().trim().min(1).max(300).optional().describe('Shown in the order history, e.g. why it was cancelled'),
+});
+
 // Loose: the parsed value replaces request.headers, so other headers must survive.
 export const IdempotencyHeaders = z.looseObject({
   'idempotency-key': z.string().trim().min(1).max(255).describe('Unique per order attempt; reuse it when retrying'),
