@@ -81,3 +81,29 @@ export async function findNearestRiders(
     return [{ riderId, lat: Number(lat), lng: Number(lng), distanceM: Number(distance), seenAt: new Date(seenMs) }];
   });
 }
+
+// Runs atomically, so a ping either lands before (the rider is no longer stale and
+// is kept) or after (the rider comes straight back online). It is never lost.
+const EVICT_STALE = `
+local stale = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', ARGV[1], 'WITHSCORES', 'LIMIT', 0, ARGV[2])
+local out = {}
+for i = 1, #stale, 2 do
+  local pos = redis.call('GEOPOS', KEYS[1], stale[i])[1]
+  redis.call('ZREM', KEYS[1], stale[i])
+  redis.call('ZREM', KEYS[2], stale[i])
+  if pos then out[#out + 1] = { stale[i], stale[i + 1], pos[1], pos[2] } end
+end
+return out
+`;
+
+/** Removes up to `max` riders who went silent, returning their last known positions. */
+export async function evictStaleRiders(now = Date.now(), max = 500): Promise<RiderPosition[]> {
+  const cutoff = now - OFFLINE_AFTER_MS;
+  const rows = (await redis.eval(EVICT_STALE, 2, GEO_KEY, SEEN_KEY, cutoff, max)) as [string, string, string, string][];
+  return rows.map(([riderId, seen, lng, lat]) => ({
+    riderId,
+    lat: Number(lat),
+    lng: Number(lng),
+    seenAt: new Date(Number(seen)),
+  }));
+}

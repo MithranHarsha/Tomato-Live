@@ -8,6 +8,7 @@ import {
   OFFLINE_AFTER_MS,
   recordLocation,
 } from '../src/modules/riders/location-store.js';
+import { sweepOfflineRiders } from '../src/modules/riders/presence.js';
 import { bearer, createActors, createTestApp, type EvalActors } from './helpers.js';
 
 const CENTER = { lat: 12.9716, lng: 77.5946 };
@@ -89,5 +90,59 @@ describe('nearest-rider search', () => {
     await recordLocation('quiet', north(1), now - OFFLINE_AFTER_MS + 1_000);
     expect((await findNearestRiders(CENTER, 5_000, 10, now)).map((r) => r.riderId)).toEqual(['quiet']);
     expect(await getLivePosition('silent', now)).toBeNull();
+  });
+});
+
+describe('offline detection', () => {
+  const getRider = (id: string, token: string) =>
+    app.inject({ method: 'GET', url: `/api/riders/${id}`, headers: bearer(token) });
+
+  it('takes silent riders offline and keeps their last position', async () => {
+    const [silent, active] = actors.riders as [EvalActors['riders'][0], EvalActors['riders'][0]];
+    const lastPing = Date.now() - OFFLINE_AFTER_MS - 5_000;
+    await recordLocation(silent.id, north(1), lastPing);
+    await ping(active.id, active.token, CENTER);
+
+    expect(await sweepOfflineRiders()).toBe(1);
+    expect(await redis.zrange('riders:geo', 0, -1)).toEqual([active.id]);
+    expect(await redis.zrange('riders:seen', 0, -1)).toEqual([active.id]);
+
+    const offline = (await getRider(silent.id, silent.token)).json();
+    expect(offline).toMatchObject({ online: false, last_seen_at: new Date(lastPing).toISOString() });
+    expect(offline.location.lat).toBeCloseTo(north(1).lat, 4);
+    expect((await getRider(active.id, active.token)).json()).toMatchObject({ online: true, capacity: 2 });
+  });
+
+  it('brings a rider back online on the next ping', async () => {
+    const rider = actors.riders[0]!;
+    await recordLocation(rider.id, CENTER, Date.now() - 2 * OFFLINE_AFTER_MS);
+    await sweepOfflineRiders();
+    await ping(rider.id, rider.token, CENTER);
+    expect((await getRider(rider.id, rider.token)).json().online).toBe(true);
+    expect(await sweepOfflineRiders()).toBe(0);
+  });
+
+  it('shows a rider only to themselves and admins', async () => {
+    const [a, b] = actors.riders as [EvalActors['riders'][0], EvalActors['riders'][0]];
+    const admin = app.signToken({ sub: randomUUID(), role: 'admin' });
+    expect((await getRider(a.id, b.token)).statusCode).toBe(403);
+    expect((await getRider(a.id, admin)).statusCode).toBe(200);
+    expect((await getRider(randomUUID(), admin)).statusCode).toBe(404);
+  });
+});
+
+describe('GET /api/riders/nearby', () => {
+  it('lists nearby riders for admins only', async () => {
+    const [a, b] = actors.riders as [EvalActors['riders'][0], EvalActors['riders'][0]];
+    await ping(a.id, a.token, north(2));
+    await ping(b.id, b.token, north(1));
+    const url = `/api/riders/nearby?lat=${CENTER.lat}&lng=${CENTER.lng}&radius_m=3000`;
+    const admin = app.signToken({ sub: randomUUID(), role: 'admin' });
+
+    const res = await app.inject({ method: 'GET', url, headers: bearer(admin) });
+    expect(res.json().riders.map((r: { id: string }) => r.id)).toEqual([b.id, a.id]);
+    expect((await app.inject({ method: 'GET', url, headers: bearer(a.token) })).statusCode).toBe(403);
+    const invalid = await app.inject({ method: 'GET', url: '/api/riders/nearby?lat=abc', headers: bearer(admin) });
+    expect(invalid.statusCode).toBe(400);
   });
 });
