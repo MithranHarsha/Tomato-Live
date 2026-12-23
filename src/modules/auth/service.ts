@@ -48,11 +48,7 @@ export async function insertActor(client: Queryable, actor: NewActor): Promise<A
       return user;
     case 'rider': {
       const capacity = actor.capacity ?? 2;
-      await query(
-        `INSERT INTO riders (id, capacity, last_lat, last_lng) VALUES ($1, $2, $3, $4)`,
-        [user.id, capacity, actor.lat ?? null, actor.lng ?? null],
-        client,
-      );
+      await query('INSERT INTO riders (id, capacity) VALUES ($1, $2)', [user.id, capacity], client);
       return { ...user, capacity };
     }
     case 'customer':

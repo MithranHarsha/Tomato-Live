@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pool } from '../src/lib/db.js';
 import { haversineMeters } from '../src/lib/geo.js';
-import { bearer, createActors, createTestApp } from './helpers.js';
+import { bearer, createActors, createTestApp, type EvalActors } from './helpers.js';
 
 let app: FastifyInstance;
 
@@ -31,22 +31,30 @@ describe('POST /api/eval/actors', () => {
     expect(cust.json().role).toBe('customer');
   });
 
-  it('places actors near the requested point', async () => {
+  it('places restaurants at the requested point, customers around it, and leaves riders offline', async () => {
     const near = { lat: 28.6139, lng: 77.209 };
     const res = await app.inject({
       method: 'POST',
       url: '/api/eval/actors',
-      payload: { riders: 20, restaurants: 5, customers: 0, near, rider_capacity: 2 },
+      payload: { riders: 1, restaurants: 20, customers: 20, near, rider_capacity: 2 },
     });
-    const ids = res.json().riders.map((r: { id: string }) => r.id);
-    const { rows } = await pool.query<{ last_lat: number; last_lng: number }>(
-      'SELECT last_lat, last_lng FROM riders WHERE id = ANY($1::uuid[])',
-      [ids],
-    );
-    expect(rows).toHaveLength(20);
-    for (const r of rows) {
-      expect(haversineMeters(near, { lat: r.last_lat, lng: r.last_lng })).toBeLessThanOrEqual(2_001);
+    const { riders, restaurants, customers } = res.json() as EvalActors;
+
+    for (const [table, actors, maxM] of [
+      ['restaurants', restaurants, 51],
+      ['customers', customers, 2_010],
+    ] as const) {
+      const { rows } = await pool.query<{ lat: number; lng: number }>(
+        `SELECT lat, lng FROM ${table} WHERE id = ANY($1::uuid[])`,
+        [actors.map((a) => a.id)],
+      );
+      expect(rows).toHaveLength(20);
+      for (const row of rows) expect(haversineMeters(near, row)).toBeLessThanOrEqual(maxM);
     }
+
+    const rider = riders[0]!;
+    const status = await app.inject({ method: 'GET', url: `/api/riders/${rider.id}`, headers: bearer(rider.token) });
+    expect(status.json()).toMatchObject({ online: false, location: null });
   });
 
   it('creates a hundred riders quickly', async () => {

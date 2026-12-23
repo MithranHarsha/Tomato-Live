@@ -11,25 +11,33 @@ export interface ActorRequest {
 }
 
 export interface CreatedActors {
-  riders: { id: string; capacity: number; lat: number; lng: number }[];
+  riders: { id: string; capacity: number }[];
   restaurants: { id: string; lat: number; lng: number }[];
   customers: { id: string; lat: number; lng: number }[];
 }
 
-// Actors are scattered inside this radius around `near` so they fall within dispatch range.
-const SPREAD_RADIUS_M = 2_000;
+// Restaurants sit practically at `near`, so callers can reason about which rider is
+// nearest without being told where each restaurant is. Customers live further out.
+const RESTAURANT_SPREAD_M = 50;
+const CUSTOMER_SPREAD_M = 2_000;
 
 /**
  * Creates test actors in bulk. IDs are generated here so each batch is a single
  * multi-row INSERT via unnest(), which keeps creation of hundreds of actors fast.
+ * Riders get no position: like any rider, they are offline until their first ping.
  */
 export async function createActors(req: ActorRequest): Promise<CreatedActors> {
   const tag = randomUUID().slice(0, 8);
-  const place = () => randomPointNear(req.near, SPREAD_RADIUS_M);
 
-  const riders = Array.from({ length: req.riders }, () => ({ id: randomUUID(), capacity: req.rider_capacity, ...place() }));
-  const restaurants = Array.from({ length: req.restaurants }, () => ({ id: randomUUID(), ...place() }));
-  const customers = Array.from({ length: req.customers }, () => ({ id: randomUUID(), ...place() }));
+  const riders = Array.from({ length: req.riders }, () => ({ id: randomUUID(), capacity: req.rider_capacity }));
+  const restaurants = Array.from({ length: req.restaurants }, () => ({
+    id: randomUUID(),
+    ...randomPointNear(req.near, RESTAURANT_SPREAD_M),
+  }));
+  const customers = Array.from({ length: req.customers }, () => ({
+    id: randomUUID(),
+    ...randomPointNear(req.near, CUSTOMER_SPREAD_M),
+  }));
 
   await withTransaction(async (client) => {
     const users = [
@@ -47,9 +55,8 @@ export async function createActors(req: ActorRequest): Promise<CreatedActors> {
 
     if (riders.length) {
       await client.query(
-        `INSERT INTO riders (id, capacity, last_lat, last_lng)
-         SELECT * FROM unnest($1::uuid[], $2::int[], $3::float8[], $4::float8[])`,
-        [riders.map((r) => r.id), riders.map((r) => r.capacity), riders.map((r) => r.lat), riders.map((r) => r.lng)],
+        'INSERT INTO riders (id, capacity) SELECT * FROM unnest($1::uuid[], $2::int[])',
+        [riders.map((r) => r.id), riders.map((r) => r.capacity)],
       );
     }
     if (restaurants.length) {

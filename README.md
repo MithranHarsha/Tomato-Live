@@ -96,6 +96,42 @@ requests arriving at the same moment still create one order. A retry returns the
 original order with an `Idempotency-Replayed: true` header. Reusing a key for a
 different order returns `422 IDEMPOTENCY_KEY_REUSED`.
 
+## Payments
+
+`POST /api/payments/webhook` receives the payment provider's events. A restaurant
+can only accept an order after a `payment.succeeded` event for its exact total.
+
+- **Signature:** `X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`,
+  checked against the raw bytes in constant time using `PAYMENT_WEBHOOK_SECRET`.
+  Missing, forged or altered requests return `401 INVALID_SIGNATURE`.
+- **Replay:** signatures more than five minutes old return `401 SIGNATURE_EXPIRED`.
+- **Idempotency:** event ids are stored in the same transaction that marks the
+  order paid. Redelivery returns 200 with `"outcome": "duplicate"` and changes nothing.
+
+To pay for an order locally, use the mock provider:
+
+```bash
+npm run pay -- <order_id> <total>
+```
+
+## Rider locations
+
+| Endpoint | Who | Purpose |
+| --- | --- | --- |
+| `POST /api/riders/:id/location` | that rider | Report `{lat, lng}` every 5 seconds |
+| `GET /api/riders/:id` | that rider, admin | Presence, load and last known position |
+| `GET /api/riders/nearby?lat=&lng=` | admin | Online riders around a point, nearest first |
+
+Live positions are kept only in Redis, in two sorted sets: a GEO index and the
+time of each rider's last ping. A ping overwrites the rider's previous entry in
+both, in one round trip, so memory depends on the number of riders rather than the
+number of pings, and Postgres takes no load from them.
+
+A rider comes online with their first ping and goes offline after 60 seconds of
+silence. Searches check the last ping themselves, so a silent rider is never
+matched. A sweeper runs every 5 seconds to remove silent riders from Redis and
+save their final position to Postgres.
+
 ## Errors
 
 Every error uses one shape:
@@ -114,5 +150,6 @@ Every error uses one shape:
 ## Test hooks
 
 Set `EVAL_HOOKS_ENABLED=true` to enable `POST /api/eval/actors`, which creates
-riders, restaurants and customers scattered within 2 km of `near` and returns a
-token for each. When disabled, `/api/eval/*` returns 404.
+riders, restaurants and customers and returns a token for each. Restaurants are
+placed at `near` (within 50 m) and customers within 2 km of it. Riders are offline
+until their first location ping. When disabled, `/api/eval/*` returns 404.
