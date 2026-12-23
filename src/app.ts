@@ -8,6 +8,7 @@ import { registerAuth } from './modules/auth/plugin.js';
 import { authRoutes } from './modules/auth/routes.js';
 import { evalRoutes } from './modules/eval/routes.js';
 import { orderRoutes } from './modules/orders/routes.js';
+import { paymentRoutes } from './modules/payments/routes.js';
 import { systemRoutes } from './modules/system.routes.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
@@ -40,6 +41,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(systemRoutes);
   await app.register(authRoutes, { prefix: '/api/auth' });
   await app.register(orderRoutes, { prefix: '/api/orders' });
+  await app.register(paymentRoutes, { prefix: '/api/payments' });
   await app.register(evalRoutes, { prefix: '/api/eval' });
 
   return app;

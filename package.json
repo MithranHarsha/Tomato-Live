@@ -14,7 +14,8 @@
     "start": "node dist/server.js",
     "migrate": "tsx src/db/migrate.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "pay": "tsx scripts/send-payment.ts"
   },
   "license": "MIT",
   "dependencies": {

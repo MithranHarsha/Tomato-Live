@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.js';
+import { signPayload } from '../src/modules/payments/signature.js';
 
 export async function createTestApp(): Promise<FastifyInstance> {
   const app = await buildApp();
@@ -41,6 +42,24 @@ export function postOrder(app: FastifyInstance, token: string, key: string, payl
     method: 'POST',
     url: '/api/orders',
     headers: { ...bearer(token), 'idempotency-key': key },
+    payload,
+  });
+}
+
+export const WEBHOOK_SECRET = 'whsec_aiopen_r2_test';
+
+export const paymentEvent = (id: string, orderId: string, amount: number) => ({
+  id,
+  type: 'payment.succeeded',
+  data: { order_id: orderId, amount },
+});
+
+export function postWebhook(app: FastifyInstance, event: object | string, signature?: string) {
+  const payload = typeof event === 'string' ? event : JSON.stringify(event);
+  return app.inject({
+    method: 'POST',
+    url: '/api/payments/webhook',
+    headers: { 'content-type': 'application/json', 'x-signature': signature ?? signPayload(WEBHOOK_SECRET, payload) },
     payload,
   });
 }
