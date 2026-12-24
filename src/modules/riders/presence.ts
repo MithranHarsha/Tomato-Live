@@ -1,5 +1,6 @@
 import type { FastifyBaseLogger } from 'fastify';
 import { query } from '../../lib/db.js';
+import { repeat } from '../../lib/repeat.js';
 import { evictStaleRiders, getLivePosition } from './location-store.js';
 
 const SWEEP_INTERVAL_MS = 5_000;
@@ -21,25 +22,16 @@ export async function sweepOfflineRiders(now = Date.now()): Promise<number> {
 /**
  * Runs the sweep on a timer. Safe on several instances at once: eviction is
  * atomic in Redis, so each silent rider is handled by exactly one of them.
- * Returns a function that stops the timer and waits for a running sweep.
  */
 export function startPresenceSweeper(log: FastifyBaseLogger): () => Promise<void> {
-  let running: Promise<void> | null = null;
-  const timer = setInterval(() => {
-    running ??= sweepOfflineRiders()
-      .then((count) => {
-        if (count > 0) log.info({ count }, 'riders went offline');
-      })
-      .catch((err: unknown) => log.error({ err }, 'presence sweep failed'))
-      .finally(() => {
-        running = null;
-      });
-  }, SWEEP_INTERVAL_MS);
-
-  return async () => {
-    clearInterval(timer);
-    await running;
-  };
+  return repeat(
+    SWEEP_INTERVAL_MS,
+    async () => {
+      const count = await sweepOfflineRiders();
+      if (count > 0) log.info({ count }, 'riders went offline');
+    },
+    (err) => log.error({ err }, 'presence sweep failed'),
+  );
 }
 
 export async function getRiderStatus(id: string) {

@@ -2,6 +2,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { ErrorResponseSchema, forbidden } from '../../lib/errors.js';
 import { IdParams } from '../../lib/schemas.js';
 import { authenticate, requireRole } from '../auth/plugin.js';
+import { enqueueDispatch } from '../dispatch/queue.js';
 import { presentOrder } from './repository.js';
 import { ChangeStatusBody, CreateOrderBody, IdempotencyHeaders, OrderSchema } from './schemas.js';
 import { changeStatus, createOrder, getOrderFor } from './service.js';
@@ -84,6 +85,16 @@ export const orderRoutes: FastifyPluginAsyncZod = async (app) => {
         },
       },
     },
-    async (req) => presentOrder(await changeStatus(req.user, req.params.id, req.body.status, req.body.reason)),
+    async (req) => {
+      const order = await changeStatus(req.user, req.params.id, req.body.status, req.body.reason);
+      if (order.status === 'READY') {
+        // The change is already committed, so a queue failure must not fail the request:
+        // the dispatch reconciler picks the order up instead.
+        await enqueueDispatch([order.id]).catch((err: unknown) =>
+          req.log.error({ err, orderId: order.id }, 'could not queue dispatch'),
+        );
+      }
+      return presentOrder(order);
+    },
   );
 };

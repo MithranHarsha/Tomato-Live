@@ -4,6 +4,7 @@ import { ErrorResponseSchema } from '../../lib/errors.js';
 import { IdParams, Uuid } from '../../lib/schemas.js';
 import { assertSelfOrAdmin, requireRole } from '../auth/plugin.js';
 import { acceptOffer, listOpenOffers, rejectOffer } from './offers.service.js';
+import { enqueueDispatch } from './queue.js';
 
 const OfferParams = z.object({ id: Uuid, offerId: Uuid });
 const Position = z.object({ lat: z.number(), lng: z.number() });
@@ -104,6 +105,9 @@ export const offerRoutes: FastifyPluginAsyncZod = async (app) => {
       const { id, offerId } = req.params;
       assertSelfOrAdmin(req.user, id);
       const orderId = await rejectOffer(id, offerId);
+      await enqueueDispatch([orderId]).catch((err: unknown) =>
+        req.log.error({ err, orderId }, 'could not queue dispatch'),
+      );
       return { offer_id: offerId, order_id: orderId, status: 'REJECTED' as const };
     },
   );

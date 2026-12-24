@@ -19,7 +19,13 @@ export interface EvalActors {
 
 export async function createActors(
   app: FastifyInstance,
-  counts: { riders?: number; restaurants?: number; customers?: number; rider_capacity?: number } = {},
+  counts: {
+    riders?: number;
+    restaurants?: number;
+    customers?: number;
+    rider_capacity?: number;
+    near?: { lat: number; lng: number };
+  } = {},
 ): Promise<EvalActors> {
   const res = await app.inject({
     method: 'POST',

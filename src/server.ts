@@ -2,6 +2,7 @@ import { buildApp } from './app.js';
 import { env } from './config/env.js';
 import { runMigrations } from './db/migrate.js';
 import { ensureAdmin } from './modules/auth/service.js';
+import { startDispatcher } from './modules/dispatch/worker.js';
 import { startPresenceSweeper } from './modules/riders/presence.js';
 import { closeDb } from './lib/db.js';
 import { closeRedis } from './lib/redis.js';
@@ -11,11 +12,12 @@ async function main(): Promise<void> {
   await ensureAdmin();
   const app = await buildApp();
   const stopSweeper = startPresenceSweeper(app.log);
+  const stopDispatcher = startDispatcher(app.log);
 
   const shutdown = async (signal: string) => {
     app.log.info({ signal }, 'shutting down');
     await app.close();
-    await stopSweeper();
+    await Promise.allSettled([stopSweeper(), stopDispatcher()]);
     await Promise.allSettled([closeDb(), closeRedis()]);
     process.exit(0);
   };
