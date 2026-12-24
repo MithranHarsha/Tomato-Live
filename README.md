@@ -171,6 +171,50 @@ a job twice is harmless, and losing one is too: every two seconds a reconciler
 re-queues any `READY` order that has no rider and no open offer. The same mechanism
 assigns waiting orders once a rider comes online or finishes a delivery.
 
+## Live tracking
+
+`GET /api/orders/:id/track` streams an order as server-sent events to its customer,
+restaurant, assigned rider and admins.
+
+```bash
+curl -N http://localhost:3000/api/orders/<order_id>/track \
+  -H "Authorization: Bearer $CUSTOMER_TOKEN"
+```
+
+```
+event: location
+id: PICKED_UP
+data: {"type":"location","order_id":"...","status":"PICKED_UP","payment_status":"PAID",
+       "rider":{"id":"...","online":true,"location":{"lat":12.97,"lng":77.59},"last_seen_at":"..."},
+       "eta_seconds":390,"eta_at":"..."}
+```
+
+(`data` is a single line; it is wrapped here to fit.)
+
+| Event | Sent when |
+| --- | --- |
+| `snapshot` | On connect, then every 15 seconds |
+| `status` | The status or payment changed, or a rider was assigned |
+| `location` | The rider moved |
+
+Every event carries the full state, so clients only need the latest one. The stream
+closes after `DELIVERED` or `CANCELLED`, and the rider is no longer shown from then on.
+
+Browsers' `EventSource` cannot set headers, so this endpoint also accepts the token as
+`?token=`. It reconnects by itself when a stream ends; after the final status it gets a
+`204`, which tells it to stop.
+
+**How it works:** location pings and order changes are published through Redis, so a
+client can be connected to any instance. A location goes straight from the ping to the
+stream without touching Postgres. An order change makes the stream re-read the order, and
+the 15 second snapshot does the same, which recovers anything Redis failed to deliver.
+
+**ETA:** the remaining cooking time (15 minutes from acceptance), the rider's trip to the
+restaurant, a 2 minute pickup stop and the ride to the customer, leaving out the parts
+already done. Rides assume 20 km/h over 1.3 times the straight-line distance. The estimate
+is recalculated for every event. It is `null` until the restaurant accepts and once the
+order is finished. If the rider goes offline, it uses their last known position.
+
 ## Errors
 
 Every error uses one shape:
