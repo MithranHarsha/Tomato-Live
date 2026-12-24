@@ -21,6 +21,8 @@ const EnvSchema = z.object({
   ADMIN_PASSWORD: z.string().min(6).default('admin123'),
 
   PAYMENT_WEBHOOK_SECRET: z.string().default('whsec_aiopen_r2_test'),
+  DISPATCH_RADIUS_M: z.coerce.number().positive().default(5_000),
+
   EVAL_HOOKS_ENABLED: bool.default(false),
 });
 

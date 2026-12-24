@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { randomUUID } from 'node:crypto';
 import { buildApp } from '../src/app.js';
 import { signPayload } from '../src/modules/payments/signature.js';
 
@@ -62,4 +63,27 @@ export function postWebhook(app: FastifyInstance, event: object | string, signat
     headers: { 'content-type': 'application/json', 'x-signature': signature ?? signPayload(WEBHOOK_SECRET, payload) },
     payload,
   });
+}
+
+export const CENTER = { lat: 12.9716, lng: 77.5946 };
+/** A point roughly `km` kilometers north of the center, where test restaurants are. */
+export const north = (km: number) => ({ lat: CENTER.lat + km / 111.32, lng: CENTER.lng });
+
+export const setStatus = (app: FastifyInstance, orderId: string, token: string, status: string) =>
+  app.inject({ method: 'POST', url: `/api/orders/${orderId}/status`, headers: bearer(token), payload: { status } });
+
+export const ping = (app: FastifyInstance, rider: { id: string; token: string }, point: object) =>
+  app.inject({ method: 'POST', url: `/api/riders/${rider.id}/location`, headers: bearer(rider.token), payload: point });
+
+/** Takes an order through creation, payment and cooking using only the public API. */
+export async function readyOrder(app: FastifyInstance, actors: EvalActors): Promise<string> {
+  const restaurant = actors.restaurants[0]!;
+  const { id, total } = (
+    await postOrder(app, actors.customers[0]!.token, randomUUID(), sampleOrder(restaurant.id))
+  ).json();
+  await postWebhook(app, paymentEvent(`evt-${id}`, id, total));
+  await setStatus(app, id, restaurant.token, 'ACCEPTED');
+  const ready = await setStatus(app, id, restaurant.token, 'READY');
+  if (ready.statusCode !== 200) throw new Error(`could not ready order: ${ready.body}`);
+  return id;
 }

@@ -141,6 +141,9 @@ export async function changeStatus(
       [id, to],
       client,
     );
+    if (to === 'CANCELLED') {
+      await query(`UPDATE offers SET status = 'WITHDRAWN' WHERE order_id = $1 AND status = 'PENDING'`, [id], client);
+    }
     if (isTerminal(to) && order.rider_id) {
       await query('UPDATE riders SET active_orders = active_orders - 1 WHERE id = $1', [order.rider_id], client);
     }
