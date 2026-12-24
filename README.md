@@ -132,6 +132,45 @@ silence. Searches check the last ping themselves, so a silent rider is never
 matched. A sweeper runs every 5 seconds to remove silent riders from Redis and
 save their final position to Postgres.
 
+## Dispatch
+
+When an order becomes `READY` it is queued, and a worker offers it to the nearest
+available rider within `DISPATCH_RADIUS_M` (5 km by default) of the restaurant. The
+rider has 30 seconds to accept before the order moves to the next rider.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/riders/:id/offers` | Open offers: `{"offers": [{"offer_id", "order_id", ...}]}` |
+| `POST /api/riders/:id/offers/:offerId/accept` | Take the order |
+| `POST /api/riders/:id/offers/:offerId/reject` | Pass, so the order moves on immediately |
+
+A rider is available when they are online and have room. Open offers count as room
+taken, so riders are never offered more than they can carry. An order reaches every
+available rider in range before anyone is asked twice.
+
+### Preventing double assignment
+
+- **Locks:** accepting an offer locks the order, then the offer, then the rider.
+  Timeouts, cancellations and other accepts for the same order wait their turn, and
+  the fixed order means they cannot deadlock.
+- **Database constraints:** partial unique indexes allow one open offer and one
+  accepted offer per order, and a check constraint keeps a rider's load within
+  capacity. These hold even if application code is wrong.
+
+### Late accepts
+
+Expiry is checked against the database clock when the accept arrives, so an accept
+after 30 seconds gets `409 OFFER_EXPIRED` even if the worker has not processed the
+timeout yet. If an accept and the timeout arrive together, whichever locks first
+wins and the other sees the result.
+
+### Recovery
+
+Queue jobs only say "look at this order"; Postgres holds the actual state. Running
+a job twice is harmless, and losing one is too: every two seconds a reconciler
+re-queues any `READY` order that has no rider and no open offer. The same mechanism
+assigns waiting orders once a rider comes online or finishes a delivery.
+
 ## Errors
 
 Every error uses one shape:
