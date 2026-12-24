@@ -5,11 +5,12 @@ import type { OrderStatus } from '../orders/state-machine.js';
 const SPEED_MPS = 20 / 3.6;
 /** Roads are longer than the straight line between two points. */
 const ROAD_FACTOR = 1.3;
-const PREP_SECONDS = 15 * 60;
+/** Usual time from accepting an order to the food being ready. */
+export const PREP_SECONDS = 15 * 60;
 /** Once cooking overruns the usual time, assume it is always about this far from done. */
 const PREP_OVERRUN_SECONDS = 2 * 60;
 /** Parking, collecting the food and setting off again. */
-const PICKUP_STOP_SECONDS = 2 * 60;
+export const PICKUP_STOP_SECONDS = 2 * 60;
 /** Finding a rider and them reaching the restaurant, used until one is assigned and located. */
 const UNKNOWN_RIDER_SECONDS = 5 * 60;
 
@@ -23,7 +24,10 @@ export interface EtaInput {
   rider: Point | null;
 }
 
-const travelSeconds = (from: Point, to: Point) => (haversineMeters(from, to) * ROAD_FACTOR) / SPEED_MPS;
+/** Riding time over a straight-line distance. */
+export const rideSeconds = (meters: number) => (meters * ROAD_FACTOR) / SPEED_MPS;
+
+export const travelSeconds = (from: Point, to: Point) => rideSeconds(haversineMeters(from, to));
 
 /**
  * Seconds until delivery: whatever is left of cooking, the rider reaching the

@@ -52,6 +52,13 @@ export async function getLivePosition(riderId: string, now = Date.now()): Promis
   return { riderId, lng: Number(position[0]), lat: Number(position[1]), seenAt: new Date(Number(seen)) };
 }
 
+/** Which of the given riders are online. */
+export async function onlineRiders(riderIds: string[], now = Date.now()): Promise<Set<string>> {
+  if (riderIds.length === 0) return new Set();
+  const seen = await redis.zmscore(SEEN_KEY, ...riderIds);
+  return new Set(riderIds.filter((_, i) => isFresh(Number(seen[i] ?? 0), now)));
+}
+
 /**
  * Online riders within radiusM of a point, nearest first. Freshness is checked
  * here as well as by the sweeper, so a silent rider is never returned.

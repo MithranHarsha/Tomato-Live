@@ -11,6 +11,7 @@ import { evalRoutes } from './modules/eval/routes.js';
 import { orderRoutes } from './modules/orders/routes.js';
 import { paymentRoutes } from './modules/payments/routes.js';
 import { riderRoutes } from './modules/riders/routes.js';
+import { supportRoutes } from './modules/support/routes.js';
 import { systemRoutes } from './modules/system.routes.js';
 import { trackingRoutes } from './modules/tracking/routes.js';
 
@@ -56,6 +57,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(riderRoutes, { prefix: '/api/riders' });
   await app.register(offerRoutes, { prefix: '/api/riders' });
   await app.register(paymentRoutes, { prefix: '/api/payments' });
+  await app.register(supportRoutes, { prefix: '/api/support' });
   await app.register(evalRoutes, { prefix: '/api/eval' });
 
   return app;
