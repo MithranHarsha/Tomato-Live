@@ -87,3 +87,23 @@ export async function readyOrder(app: FastifyInstance, actors: EvalActors): Prom
   if (ready.statusCode !== 200) throw new Error(`could not ready order: ${ready.body}`);
   return id;
 }
+
+export async function listOffers(
+  app: FastifyInstance,
+  rider: { id: string; token: string },
+): Promise<{ offer_id: string; order_id: string }[]> {
+  const res = await app.inject({ method: 'GET', url: `/api/riders/${rider.id}/offers`, headers: bearer(rider.token) });
+  return res.json().offers;
+}
+
+export const answerOffer = (
+  app: FastifyInstance,
+  rider: { id: string; token: string },
+  offerId: string,
+  answer: 'accept' | 'reject' = 'accept',
+) =>
+  app.inject({
+    method: 'POST',
+    url: `/api/riders/${rider.id}/offers/${offerId}/${answer}`,
+    headers: bearer(rider.token),
+  });

@@ -3,7 +3,18 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pool } from '../src/lib/db.js';
 import { redis } from '../src/lib/redis.js';
 import { dispatchOrder } from '../src/modules/dispatch/engine.js';
-import { createActors, createTestApp, north, ping, readyOrder, setStatus, type EvalActors } from './helpers.js';
+import {
+  answerOffer,
+  bearer,
+  createActors,
+  createTestApp,
+  listOffers,
+  north,
+  ping,
+  readyOrder,
+  setStatus,
+  type EvalActors,
+} from './helpers.js';
 
 let app: FastifyInstance;
 let actors: EvalActors;
@@ -83,5 +94,70 @@ describe('offering orders', () => {
     await setStatus(app, orderId, actors.restaurants[0]!.token, 'CANCELLED');
     expect(await offerStatuses(orderId)).toEqual(['WITHDRAWN']);
     expect(await dispatchOrder(orderId)).toEqual({ outcome: 'settled' });
+  });
+});
+
+describe('answering offers', () => {
+  /** Two riders in range, one order offered to the nearer one. */
+  async function offered() {
+    const [near, far] = riders();
+    await ping(app, near, north(0.5));
+    await ping(app, far, north(1));
+    const orderId = await readyOrder(app, actors);
+    await dispatchOrder(orderId);
+    const [offer] = await listOffers(app, near);
+    return { near, far, orderId, offerId: offer!.offer_id, offer: offer! };
+  }
+
+  const getOrder = async (id: string) =>
+    (
+      await app.inject({ method: 'GET', url: `/api/orders/${id}`, headers: bearer(actors.customers[0]!.token) })
+    ).json();
+
+  it('assigns the order on accept, through to delivery', async () => {
+    const { near, orderId, offerId, offer } = await offered();
+    expect(offer).toMatchObject({ order_id: orderId, distance_m: expect.any(Number), expires_at: expect.any(String) });
+
+    const res = await answerOffer(app, near, offerId);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ offer_id: offerId, order_id: orderId, rider_id: near.id, status: 'ACCEPTED' });
+    expect(await getOrder(orderId)).toMatchObject({ status: 'READY', rider_id: near.id });
+    expect(await listOffers(app, near)).toEqual([]);
+
+    expect((await setStatus(app, orderId, near.token, 'PICKED_UP')).statusCode).toBe(200);
+    expect((await setStatus(app, orderId, near.token, 'DELIVERED')).statusCode).toBe(200);
+  });
+
+  it('refuses an accept after the timeout, before and after the worker notices', async () => {
+    const { near, far, orderId, offerId } = await offered();
+    await timeOut(orderId);
+    expect(await listOffers(app, near)).toEqual([]);
+    expect((await answerOffer(app, near, offerId)).json().error.code).toBe('OFFER_EXPIRED');
+
+    expect(await dispatchOrder(orderId)).toMatchObject({ outcome: 'offered', riderId: far.id });
+    const late = await answerOffer(app, near, offerId);
+    expect(late.statusCode).toBe(409);
+    expect(late.json().error.code).toBe('OFFER_EXPIRED');
+
+    const [next] = await listOffers(app, far);
+    expect((await answerOffer(app, far, next!.offer_id)).statusCode).toBe(200);
+    expect((await getOrder(orderId)).rider_id).toBe(far.id);
+  });
+
+  it('moves straight to the next rider after a rejection', async () => {
+    const { near, far, orderId, offerId } = await offered();
+    expect((await answerOffer(app, near, offerId, 'reject')).json().status).toBe('REJECTED');
+    expect((await answerOffer(app, near, offerId)).json().error.code).toBe('OFFER_ALREADY_REJECTED');
+    expect(await dispatchOrder(orderId)).toMatchObject({ outcome: 'offered', riderId: far.id });
+  });
+
+  it('refuses offers that are withdrawn, answered or somebody else\'s', async () => {
+    const { near, far, orderId, offerId } = await offered();
+    expect((await answerOffer(app, far, offerId)).json().error.code).toBe('OFFER_NOT_FOUND');
+    expect((await answerOffer(app, { id: near.id, token: far.token }, offerId)).statusCode).toBe(403);
+    expect((await answerOffer(app, near, near.id)).statusCode).toBe(404);
+
+    await setStatus(app, orderId, actors.restaurants[0]!.token, 'CANCELLED');
+    expect((await answerOffer(app, near, offerId)).json().error.code).toBe('OFFER_WITHDRAWN');
   });
 });

@@ -1,0 +1,110 @@
+import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import { z } from 'zod';
+import { ErrorResponseSchema } from '../../lib/errors.js';
+import { IdParams, Uuid } from '../../lib/schemas.js';
+import { assertSelfOrAdmin, requireRole } from '../auth/plugin.js';
+import { acceptOffer, listOpenOffers, rejectOffer } from './offers.service.js';
+
+const OfferParams = z.object({ id: Uuid, offerId: Uuid });
+const Position = z.object({ lat: z.number(), lng: z.number() });
+
+const errors = { 400: ErrorResponseSchema, 401: ErrorResponseSchema, 403: ErrorResponseSchema };
+
+export const offerRoutes: FastifyPluginAsyncZod = async (app) => {
+  app.get(
+    '/:id/offers',
+    {
+      onRequest: requireRole('rider'),
+      schema: {
+        tags: ['riders'],
+        summary: 'Open offers for a rider',
+        security: [{ bearerAuth: [] }],
+        params: IdParams,
+        response: {
+          200: z.object({
+            offers: z.array(
+              z.object({
+                offer_id: z.string(),
+                order_id: z.string(),
+                distance_m: z.number().describe('Distance to the restaurant when the offer was made'),
+                pickup: Position,
+                dropoff: Position,
+                expires_at: z.string(),
+              }),
+            ),
+          }),
+          ...errors,
+        },
+      },
+    },
+    async (req) => {
+      assertSelfOrAdmin(req.user, req.params.id);
+      const offers = await listOpenOffers(req.params.id);
+      return {
+        offers: offers.map((o) => ({
+          ...o,
+          distance_m: Math.round(o.distance_m),
+          expires_at: o.expires_at.toISOString(),
+        })),
+      };
+    },
+  );
+
+  app.post(
+    '/:id/offers/:offerId/accept',
+    {
+      onRequest: requireRole('rider'),
+      schema: {
+        tags: ['riders'],
+        summary: 'Accept an offer',
+        description:
+          'Assigns the order to the rider. Returns 409 when the offer has expired, was already answered or ' +
+          'withdrawn, or when the rider is at capacity.',
+        security: [{ bearerAuth: [] }],
+        params: OfferParams,
+        response: {
+          200: z.object({
+            offer_id: z.string(),
+            order_id: z.string(),
+            rider_id: z.string(),
+            status: z.literal('ACCEPTED'),
+          }),
+          ...errors,
+          404: ErrorResponseSchema,
+          409: ErrorResponseSchema,
+        },
+      },
+    },
+    async (req) => {
+      const { id, offerId } = req.params;
+      assertSelfOrAdmin(req.user, id);
+      const orderId = await acceptOffer(id, offerId);
+      return { offer_id: offerId, order_id: orderId, rider_id: id, status: 'ACCEPTED' as const };
+    },
+  );
+
+  app.post(
+    '/:id/offers/:offerId/reject',
+    {
+      onRequest: requireRole('rider'),
+      schema: {
+        tags: ['riders'],
+        summary: 'Turn down an offer so the order moves on immediately',
+        security: [{ bearerAuth: [] }],
+        params: OfferParams,
+        response: {
+          200: z.object({ offer_id: z.string(), order_id: z.string(), status: z.literal('REJECTED') }),
+          ...errors,
+          404: ErrorResponseSchema,
+          409: ErrorResponseSchema,
+        },
+      },
+    },
+    async (req) => {
+      const { id, offerId } = req.params;
+      assertSelfOrAdmin(req.user, id);
+      const orderId = await rejectOffer(id, offerId);
+      return { offer_id: offerId, order_id: orderId, status: 'REJECTED' as const };
+    },
+  );
+};
