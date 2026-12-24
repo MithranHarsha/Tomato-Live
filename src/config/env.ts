@@ -23,6 +23,10 @@ const EnvSchema = z.object({
   PAYMENT_WEBHOOK_SECRET: z.string().default('whsec_aiopen_r2_test'),
   DISPATCH_RADIUS_M: z.coerce.number().positive().default(5_000),
 
+  /** Without a key, support questions are answered from templates instead of the model. */
+  GEMINI_API_KEY: z.string().trim().default(''),
+  GEMINI_MODEL: z.string().trim().min(1).default('gemini-3.5-flash-lite'),
+
   EVAL_HOOKS_ENABLED: bool.default(false),
 });
 

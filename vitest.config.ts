@@ -16,6 +16,8 @@ export default defineConfig({
       JWT_SECRET: 'test-secret-0123456789abcdef',
       PAYMENT_WEBHOOK_SECRET: 'whsec_aiopen_r2_test',
       EVAL_HOOKS_ENABLED: 'true',
+      // Tests never call the real API.
+      GEMINI_API_KEY: '',
       LOG_LEVEL: 'silent',
     },
   },
