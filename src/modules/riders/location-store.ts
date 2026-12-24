@@ -1,5 +1,6 @@
 import type { Point } from '../../lib/geo.js';
 import { redis } from '../../lib/redis.js';
+import { riderChannel, type LocationMessage } from '../tracking/events.js';
 
 /**
  * Live rider positions, held in Redis only. Two sorted sets cover everything:
@@ -29,12 +30,15 @@ export interface NearbyRider extends RiderPosition {
 
 const isFresh = (seenMs: number, now: number) => now - seenMs < OFFLINE_AFTER_MS;
 
+/** Stores a ping and announces it to anyone tracking the rider, in one round trip. */
 export async function recordLocation(riderId: string, point: Point, now = Date.now()): Promise<void> {
+  const message: LocationMessage = { lat: point.lat, lng: point.lng, at: now };
   // MULTI so a rider is never in one set without the other.
   const results = await redis
     .multi()
     .geoadd(GEO_KEY, point.lng, point.lat, riderId)
     .zadd(SEEN_KEY, now, riderId)
+    .publish(riderChannel(riderId), JSON.stringify(message))
     .exec();
   const failure = results?.find(([err]) => err)?.[0];
   if (!results || failure) throw failure ?? new Error('rider location write was aborted');

@@ -2,6 +2,7 @@ import { query, withTransaction } from '../../lib/db.js';
 import { notFound, unprocessable } from '../../lib/errors.js';
 import { fromMinor } from '../../lib/money.js';
 import { lockOrder } from '../orders/repository.js';
+import { publishOrderChanged } from '../tracking/events.js';
 
 export type PaymentOutcome = 'paid' | 'duplicate' | 'already_paid' | 'paid_after_cancellation';
 
@@ -11,7 +12,7 @@ export type PaymentOutcome = 'paid' | 'duplicate' | 'already_paid' | 'paid_after
  * provider's retry starts clean.
  */
 export async function applyPayment(event: { id: string; orderId: string; amount: number }): Promise<PaymentOutcome> {
-  return withTransaction(async (client) => {
+  const outcome = await withTransaction<PaymentOutcome>(async (client) => {
     const order = await lockOrder(event.orderId, client);
     if (!order) throw notFound('Order not found', 'ORDER_NOT_FOUND');
 
@@ -36,4 +37,6 @@ export async function applyPayment(event: { id: string; orderId: string; amount:
     await query(`UPDATE orders SET payment_status = 'PAID', updated_at = now() WHERE id = $1`, [order.id], client);
     return order.status === 'CANCELLED' ? 'paid_after_cancellation' : 'paid';
   });
+  if (outcome === 'paid') publishOrderChanged(event.orderId);
+  return outcome;
 }

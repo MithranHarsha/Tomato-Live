@@ -2,6 +2,7 @@ import { query, withTransaction } from '../../lib/db.js';
 import { conflict, notFound } from '../../lib/errors.js';
 import type { Point } from '../../lib/geo.js';
 import { lockOrder } from '../orders/repository.js';
+import { publishOrderChanged } from '../tracking/events.js';
 
 type OfferStatus = 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'EXPIRED' | 'WITHDRAWN';
 
@@ -48,7 +49,7 @@ const CLOSED_OFFER: Record<Exclude<OfferStatus, 'PENDING'>, [message: string, co
  * the worker has not processed the timeout yet.
  */
 export async function acceptOffer(riderId: string, offerId: string): Promise<string> {
-  return withTransaction(async (client) => {
+  const orderId = await withTransaction(async (client) => {
     const found = await query<{ order_id: string }>(
       'SELECT order_id FROM offers WHERE id = $1 AND rider_id = $2',
       [offerId, riderId],
@@ -86,6 +87,8 @@ export async function acceptOffer(riderId: string, offerId: string): Promise<str
     );
     return orderId;
   });
+  publishOrderChanged(orderId);
+  return orderId;
 }
 
 /** Turns an offer down so the order can move on without waiting for the timeout. */

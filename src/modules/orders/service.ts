@@ -4,6 +4,7 @@ import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors.j
 import type { Point } from '../../lib/geo.js';
 import { toMinor } from '../../lib/money.js';
 import type { AuthUser } from '../auth/types.js';
+import { publishOrderChanged } from '../tracking/events.js';
 import { findOrder, findOrderByKey, insertEvent, lockOrder, type OrderRow } from './repository.js';
 import type { CreateOrderInput } from './schemas.js';
 import { assertTransition, isTerminal, type OrderStatus } from './state-machine.js';
@@ -123,7 +124,7 @@ export async function changeStatus(
   to: OrderStatus,
   reason?: string,
 ): Promise<OrderRow> {
-  return withTransaction(async (client) => {
+  const changed = await withTransaction(async (client) => {
     const order = await lockOrder(id, client);
     if (!order) throw notFound('Order not found', 'ORDER_NOT_FOUND');
     assertParticipant(order, user);
@@ -157,4 +158,6 @@ export async function changeStatus(
     });
     return rows[0]!;
   });
+  publishOrderChanged(id);
+  return changed;
 }
