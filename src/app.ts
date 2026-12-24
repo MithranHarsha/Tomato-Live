@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { randomUUID } from 'node:crypto';
 import { env } from './config/env.js';
@@ -12,6 +12,7 @@ import { orderRoutes } from './modules/orders/routes.js';
 import { paymentRoutes } from './modules/payments/routes.js';
 import { riderRoutes } from './modules/riders/routes.js';
 import { systemRoutes } from './modules/system.routes.js';
+import { trackingRoutes } from './modules/tracking/routes.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
@@ -20,6 +21,14 @@ export async function buildApp(): Promise<FastifyInstance> {
         ? false
         : {
             level: env.LOG_LEVEL,
+            serializers: {
+              // Tracking URLs may carry a token, which must not end up in the logs.
+              req: (req: FastifyRequest) => ({
+                method: req.method,
+                url: req.url.replace(/([?&]token=)[^&]*/g, '$1[redacted]'),
+                remoteAddress: req.ip,
+              }),
+            },
             ...(env.NODE_ENV === 'development'
               ? { transport: { target: 'pino-pretty', options: { translateTime: 'HH:MM:ss' } } }
               : {}),
@@ -43,6 +52,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(systemRoutes);
   await app.register(authRoutes, { prefix: '/api/auth' });
   await app.register(orderRoutes, { prefix: '/api/orders' });
+  await app.register(trackingRoutes, { prefix: '/api/orders' });
   await app.register(riderRoutes, { prefix: '/api/riders' });
   await app.register(offerRoutes, { prefix: '/api/riders' });
   await app.register(paymentRoutes, { prefix: '/api/payments' });

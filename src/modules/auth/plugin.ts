@@ -23,12 +23,7 @@ export const registerAuth = fp(authPlugin, { name: 'auth' });
 
 // The guards below are onRequest hooks: callers are authenticated before their input is validated.
 
-/** Verifies the bearer token. SSE clients may pass it as ?token= since EventSource cannot set headers. */
 async function verify(req: FastifyRequest): Promise<void> {
-  const queryToken = (req.query as Record<string, unknown> | undefined)?.token;
-  if (!req.headers.authorization && typeof queryToken === 'string') {
-    req.headers.authorization = `Bearer ${queryToken}`;
-  }
   if (!req.headers.authorization) throw unauthorized('Missing bearer token');
   try {
     await req.jwtVerify();
@@ -38,6 +33,16 @@ async function verify(req: FastifyRequest): Promise<void> {
 }
 
 export const authenticate: onRequestAsyncHookHandler = async (req) => {
+  await verify(req);
+};
+
+/**
+ * Also accepts the token as ?token=, since browsers' EventSource cannot set headers.
+ * Only for streams: tokens in URLs leak easily, so other endpoints refuse them.
+ */
+export const authenticateStream: onRequestAsyncHookHandler = async (req) => {
+  const { token } = req.query as { token?: unknown };
+  if (!req.headers.authorization && typeof token === 'string') req.headers.authorization = `Bearer ${token}`;
   await verify(req);
 };
 

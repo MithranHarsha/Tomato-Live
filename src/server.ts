@@ -7,6 +7,9 @@ import { startPresenceSweeper } from './modules/riders/presence.js';
 import { closeDb } from './lib/db.js';
 import { closeRedis } from './lib/redis.js';
 
+/** Requests still running this long after a shutdown signal are cut off. */
+const SHUTDOWN_GRACE_MS = 10_000;
+
 async function main(): Promise<void> {
   await runMigrations((msg) => console.log(msg));
   await ensureAdmin();
@@ -16,6 +19,8 @@ async function main(): Promise<void> {
 
   const shutdown = async (signal: string) => {
     app.log.info({ signal }, 'shutting down');
+    // Also covers connections a browser opened in advance but never used.
+    setTimeout(() => app.server.closeAllConnections(), SHUTDOWN_GRACE_MS).unref();
     await app.close();
     await Promise.allSettled([stopSweeper(), stopDispatcher()]);
     await Promise.allSettled([closeDb(), closeRedis()]);
