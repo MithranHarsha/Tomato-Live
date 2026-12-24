@@ -8,6 +8,7 @@ high-frequency rider location ingestion and live order tracking.
 - Node.js 22, TypeScript, Fastify
 - PostgreSQL (orders, riders, payments)
 - Redis (rider locations via GEO, dispatch queue via BullMQ)
+- Gemini API (support assistant, optional)
 
 ## Layout
 
@@ -214,6 +215,66 @@ restaurant, a 2 minute pickup stop and the ride to the customer, leaving out the
 already done. Rides assume 20 km/h over 1.3 times the straight-line distance. The estimate
 is recalculated for every event. It is `null` until the restaurant accepts and once the
 order is finished. If the rider goes offline, it uses their last known position.
+
+## Support assistant
+
+`POST /api/support/ask` answers questions such as "where is my order?" and "why is it late?".
+
+```bash
+curl -X POST http://localhost:3000/api/support/ask \
+  -H "Authorization: Bearer $CUSTOMER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"question": "Why is it late?", "order_id": "<uuid>"}'
+```
+
+```json
+{
+  "answer": "Your order is running about 20 minutes late because the food took longer than usual to prepare. ...",
+  "order": { "id": "<uuid>", "status": "READY", "eta_minutes": 14 },
+  "tools_used": [{ "name": "get_order_status", "order_id": "<uuid>" }, { "name": "get_delay_reason", "order_id": "<uuid>" }],
+  "answered_by": "template"
+}
+```
+
+`order_id` is optional; without it the assistant looks at your most recent orders.
+
+Set `GEMINI_API_KEY` to have a Gemini model (`GEMINI_MODEL`) answer. Without a key,
+answers come from templates filled with the same data.
+
+### Why it cannot invent a status
+
+- **Tool calls:** the model has to look the order up before it can reply. The tools are
+  read-only and run with the caller's permissions, so no question can reach someone
+  else's order.
+- **Grounding check:** the reply is compared with what the tools returned. Numbers must
+  appear in the data, and claims about status, lateness or causes must match it.
+- **Fallback:** a reply that fails the check is replaced by a template, as is any error or
+  timeout from the model. `answered_by` says which one answered.
+- **Real status:** `order.status` always comes from the database, not from the text.
+
+Questions and the looked-up facts (order ids, status, total, ETA, restaurant name,
+cancellation reason) are sent to Google when a key is set. Names of customers and
+riders, locations and tokens are not.
+
+### Delay reasons
+
+`GET /api/support/delays?hours=1` lists late orders for admins, with totals per reason.
+It covers orders in progress and those delivered within the last `hours`.
+
+Each stage of an order is compared with how long it should take. Time saved in one
+finished stage makes up for time lost in another. The reason is the stage that overran most:
+
+| Reason | Expected |
+| --- | --- |
+| `RESTAURANT_SLOW_TO_ACCEPT` | 5 minutes from payment |
+| `KITCHEN_DELAY` | 15 minutes from acceptance |
+| `NO_RIDER_AVAILABLE`, `RIDERS_DECLINED` | 1 minute to assign a rider |
+| `RIDER_SLOW_TO_PICKUP` | Ride to the restaurant plus a 2 minute stop |
+| `SLOW_DELIVERY` | Ride to the customer |
+| `RIDER_OFFLINE` | Same as the two above, when the rider has stopped sending locations |
+
+These come from fixed rules rather than the model, so the same order always gets the
+same reason.
 
 ## Errors
 
