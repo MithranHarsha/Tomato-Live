@@ -1,6 +1,8 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
+import { env } from '../../config/env.js';
 import { ErrorResponseSchema } from '../../lib/errors.js';
+import { enforceLimit } from '../../lib/rate-limit.js';
 import { Uuid } from '../../lib/schemas.js';
 import { authenticate, requireRole } from '../auth/plugin.js';
 import { getOrderFor } from '../orders/service.js';
@@ -41,10 +43,12 @@ export const supportRoutes: FastifyPluginAsyncZod = async (app) => {
           401: ErrorResponseSchema,
           403: ErrorResponseSchema,
           404: ErrorResponseSchema,
+          429: ErrorResponseSchema,
         },
       },
     },
-    async (req) => {
+    async (req, reply) => {
+      await enforceLimit(reply, 'support', req.user.sub, env.SUPPORT_LIMIT_PER_MINUTE);
       const { question } = req.body;
       const orderId = req.body.order_id ?? UUID_IN_TEXT.exec(question)?.[0];
       // Asking about someone else's order is refused before anything else happens.

@@ -1,10 +1,16 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { ErrorResponseSchema, notFound } from '../../lib/errors.js';
+import { enforceLimit } from '../../lib/rate-limit.js';
 import { Lat, Lng } from '../../lib/schemas.js';
 import { authenticate } from './plugin.js';
 import { getActor, login, registerActor } from './service.js';
 import { ROLES } from './types.js';
+
+/** Per address, since there is no account to count against yet. */
+const REGISTRATIONS_PER_MINUTE = 120;
+/** Per account rather than per address, so guessing from many addresses does not help. */
+const LOGINS_PER_MINUTE = 20;
 
 const Email = z.email().max(254);
 const Password = z.string().min(8).max(128);
@@ -38,10 +44,16 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
         tags: ['auth'],
         summary: 'Create a customer, restaurant or rider account',
         body: RegisterBody,
-        response: { 201: TokenResponse, 400: ErrorResponseSchema, 409: ErrorResponseSchema },
+        response: {
+          201: TokenResponse,
+          400: ErrorResponseSchema,
+          409: ErrorResponseSchema,
+          429: ErrorResponseSchema,
+        },
       },
     },
     async (req, reply) => {
+      await enforceLimit(reply, 'register', req.ip, REGISTRATIONS_PER_MINUTE);
       const user = await registerActor(req.body);
       const token = app.signToken({ sub: user.id, role: user.role });
       return reply.status(201).send({ token, user });
@@ -55,10 +67,16 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
         tags: ['auth'],
         summary: 'Exchange email and password for a JWT',
         body: z.object({ email: Email, password: z.string().min(1).max(128) }),
-        response: { 200: TokenResponse, 400: ErrorResponseSchema, 401: ErrorResponseSchema },
+        response: {
+          200: TokenResponse,
+          400: ErrorResponseSchema,
+          401: ErrorResponseSchema,
+          429: ErrorResponseSchema,
+        },
       },
     },
-    async (req) => {
+    async (req, reply) => {
+      await enforceLimit(reply, 'login', req.body.email.toLowerCase(), LOGINS_PER_MINUTE);
       const user = await login(req.body.email, req.body.password);
       return { token: app.signToken({ sub: user.id, role: user.role }), user };
     },

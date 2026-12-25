@@ -1,8 +1,9 @@
 import jwt from '@fastify/jwt';
-import type { FastifyInstance, FastifyRequest, onRequestAsyncHookHandler } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest, onRequestAsyncHookHandler } from 'fastify';
 import fp from 'fastify-plugin';
 import { env } from '../../config/env.js';
 import { forbidden, unauthorized } from '../../lib/errors.js';
+import { enforceLimit } from '../../lib/rate-limit.js';
 import type { AuthUser, Role } from './types.js';
 
 declare module 'fastify' {
@@ -23,33 +24,35 @@ export const registerAuth = fp(authPlugin, { name: 'auth' });
 
 // The guards below are onRequest hooks: callers are authenticated before their input is validated.
 
-async function verify(req: FastifyRequest): Promise<void> {
+/** Identifies the caller and counts the request against their limit. */
+async function verify(req: FastifyRequest, reply: FastifyReply): Promise<void> {
   if (!req.headers.authorization) throw unauthorized('Missing bearer token');
   try {
     await req.jwtVerify();
   } catch {
     throw unauthorized('Invalid or expired token', 'INVALID_TOKEN');
   }
+  await enforceLimit(reply, 'user', req.user.sub, env.RATE_LIMIT_PER_MINUTE);
 }
 
-export const authenticate: onRequestAsyncHookHandler = async (req) => {
-  await verify(req);
+export const authenticate: onRequestAsyncHookHandler = async (req, reply) => {
+  await verify(req, reply);
 };
 
 /**
  * Also accepts the token as ?token=, since browsers' EventSource cannot set headers.
  * Only for streams: tokens in URLs leak easily, so other endpoints refuse them.
  */
-export const authenticateStream: onRequestAsyncHookHandler = async (req) => {
+export const authenticateStream: onRequestAsyncHookHandler = async (req, reply) => {
   const { token } = req.query as { token?: unknown };
   if (!req.headers.authorization && typeof token === 'string') req.headers.authorization = `Bearer ${token}`;
-  await verify(req);
+  await verify(req, reply);
 };
 
 /** Requires a valid token whose role is one of `roles`. Admin is always allowed. */
 export function requireRole(...roles: Role[]): onRequestAsyncHookHandler {
-  return async (req) => {
-    await verify(req);
+  return async (req, reply) => {
+    await verify(req, reply);
     if (req.user.role !== 'admin' && !roles.includes(req.user.role)) {
       throw forbidden(`This action requires role: ${roles.join(' or ')}`);
     }

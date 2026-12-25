@@ -27,6 +27,11 @@ const EnvSchema = z.object({
   GEMINI_API_KEY: z.string().trim().default(''),
   GEMINI_MODEL: z.string().trim().min(1).default('gemini-3.5-flash-lite'),
 
+  /** Requests per minute for each signed-in user. High enough for a restaurant's rush hour. */
+  RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(1_200),
+  /** Support questions per minute for each user. Every question can cost a model call. */
+  SUPPORT_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(30),
+
   EVAL_HOOKS_ENABLED: bool.default(false),
 });
 
