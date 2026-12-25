@@ -3,6 +3,30 @@
 Backend for a food delivery platform: order intake, asynchronous rider dispatch,
 high-frequency rider location ingestion and live order tracking.
 
+## How it fits together
+
+```
+ customer / restaurant / rider / payment provider
+                      |
+                  HTTP + SSE
+                      |
+   +------------------v-------------------+
+   |  API: auth, orders, payments, riders |----> Postgres   orders, offers, riders, payments
+   |  Tracking streams                    |<---- Redis      pub/sub: locations, order changes
+   +------------------+-------------------+      Redis      GEO index of live positions
+                      | order READY
+                      v
+              dispatch queue (Redis)
+                      |
+   +------------------v-------------------+
+   |  Dispatch worker and reconciler      |----> Postgres   offers, row locks
+   +--------------------------------------+
+```
+
+It runs as one process with clear modules. Postgres is the source of truth for orders
+and assignments; Redis holds live positions, the queue and messages. Several instances
+can run side by side.
+
 ## Stack
 
 - Node.js 22, TypeScript, Fastify
@@ -142,6 +166,7 @@ rider has 30 seconds to accept before the order moves to the next rider.
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /api/riders/:id/offers` | Open offers: `{"offers": [{"offer_id", "order_id", ...}]}` |
+| `GET /api/riders/:id/route` | Pickups and dropoffs for accepted orders, in the best order |
 | `POST /api/riders/:id/offers/:offerId/accept` | Take the order |
 | `POST /api/riders/:id/offers/:offerId/reject` | Pass, so the order moves on immediately |
 
@@ -164,6 +189,24 @@ Expiry is checked against the database clock when the accept arrives, so an acce
 after 30 seconds gets `409 OFFER_EXPIRED` even if the worker has not processed the
 timeout yet. If an accept and the timeout arrive together, whichever locks first
 wins and the other sees the result.
+
+### Two orders on one route
+
+A rider who already has an order is offered another one before anyone else, even if
+someone is nearer, when it is on their way. That means it adds at most half the time it
+would take on its own and holds up the customer they already have by at most 5 minutes.
+Such offers have `"batched": true`. Otherwise the nearest rider gets it as usual.
+
+### Surge
+
+There is a surge when at least 3 orders are waiting around a restaurant and they
+outnumber the places free with riders there. Dispatch then:
+
+- searches twice as far for riders,
+- accepts longer detours for batching (80% and 8 minutes),
+- serves the longest-waiting orders first, by holding new ones back for up to 3 seconds.
+
+`GET /api/dispatch/demand?lat=&lng=` (restaurants and admins) shows the current numbers.
 
 ### Recovery
 
@@ -213,7 +256,7 @@ the 15 second snapshot does the same, which recovers anything Redis failed to de
 **ETA:** the remaining cooking time (15 minutes from acceptance), the rider's trip to the
 restaurant, a 2 minute pickup stop and the ride to the customer, leaving out the parts
 already done. Rides assume 20 km/h over 1.3 times the straight-line distance. The estimate
-is recalculated for every event. It is `null` until the restaurant accepts and once the
+is recalculated for every event and includes any stop the rider makes for another order first. It is `null` until the restaurant accepts and once the
 order is finished. If the rider goes offline, it uses their last known position.
 
 ## Support assistant
@@ -275,6 +318,64 @@ finished stage makes up for time lost in another. The reason is the stage that o
 
 These come from fixed rules rather than the model, so the same order always gets the
 same reason.
+
+## Rate limits
+
+| Requests | Limit per minute |
+| --- | --- |
+| Signed-in requests | 1200 per user (`RATE_LIMIT_PER_MINUTE`) |
+| `POST /api/support/ask` | 30 per user (`SUPPORT_LIMIT_PER_MINUTE`) |
+| `POST /api/auth/login` | 20 per account |
+| `POST /api/auth/register` | 120 per address |
+
+Over the limit, requests get `429 RATE_LIMITED` with a `Retry-After` header. Limits are
+per user because many riders can share one address. Counters live in Redis, so they hold
+across instances; if Redis is down, requests are let through.
+
+## Simulator
+
+```bash
+npm run simulate                                     # 200 orders, 100 riders
+npm run simulate -- --orders 300 --window 20 --speed 60
+npm run simulate -- --url https://your-deployment
+```
+
+Riders move, ping every 5 seconds, and accept, reject or ignore offers (some accept
+twice) while customers order and follow along. At the end it checks on the server that
+every order was delivered by the one rider who accepted it and that nobody carried too
+much. It exits with 1 if anything is wrong. The server needs `EVAL_HOOKS_ENABLED=true`
+and the same `PAYMENT_WEBHOOK_SECRET`.
+
+A run on a laptop with 300 orders placed in 20 seconds and 100 riders:
+
+| Delivered | Double assigned | Highest load | Time to offer |
+| --- | --- | --- | --- |
+| 300 of 300 in 68 s | 0 | 2 of 2 | 0.7 s median, 3.1 s p95 (riders poll every second) |
+
+## Deployment
+
+The image needs only Postgres and Redis. Migrations run on startup.
+
+```bash
+docker compose --profile app up --build   # everything in containers, on port 3000
+```
+
+`render.yaml` sets up the API, Postgres and Redis on [Render](https://render.com): choose
+**New > Blueprint** and pick this repository. It generates `JWT_SECRET` and
+`ADMIN_PASSWORD`, and asks for the optional `GEMINI_API_KEY`.
+
+On any other host, set these:
+
+| Variable | Value |
+| --- | --- |
+| `DATABASE_URL`, `REDIS_URL` | Connection strings. Redis must use the `noeviction` policy |
+| `JWT_SECRET`, `ADMIN_PASSWORD` | Long random strings |
+| `PAYMENT_WEBHOOK_SECRET` | Shared with the payment provider |
+| `EVAL_HOOKS_ENABLED` | `true` only where the test hooks are wanted |
+| `GEMINI_API_KEY` | Optional |
+
+`GET /health` checks Postgres and Redis. On `SIGTERM` the server ends open streams and
+finishes current work before it exits.
 
 ## Errors
 

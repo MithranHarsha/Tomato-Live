@@ -23,5 +23,24 @@ services:
       interval: 5s
       retries: 10
 
+  # Only started with `docker compose --profile app up --build`.
+  app:
+    profiles: ["app"]
+    build: .
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/tomato_live
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: local-only-secret-not-for-deployment
+      PAYMENT_WEBHOOK_SECRET: whsec_aiopen_r2_test
+      EVAL_HOOKS_ENABLED: "true"
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
 volumes:
   pgdata:
