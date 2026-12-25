@@ -15,7 +15,8 @@
     "migrate": "tsx src/db/migrate.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "pay": "tsx scripts/send-payment.ts"
+    "pay": "tsx scripts/send-payment.ts",
+    "simulate": "tsx scripts/simulate.ts"
   },
   "license": "MIT",
   "dependencies": {
