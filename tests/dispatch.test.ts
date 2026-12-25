@@ -23,9 +23,10 @@ type Rider = EvalActors['riders'][number];
 beforeAll(async () => {
   app = await createTestApp();
 });
-// Fresh riders each time, so no test inherits another's load or offers.
+// Fresh riders and no waiting orders, so no test inherits another's load or demand.
 beforeEach(async () => {
   await redis.flushdb();
+  await pool.query('DELETE FROM orders');
   actors = await createActors(app, { riders: 3, restaurants: 1, customers: 1, rider_capacity: 2 });
 });
 afterAll(async () => {

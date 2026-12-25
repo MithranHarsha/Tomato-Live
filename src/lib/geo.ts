@@ -1,5 +1,5 @@
 const EARTH_RADIUS_M = 6_371_000;
-const METERS_PER_DEG_LAT = 111_320;
+export const METERS_PER_DEG_LAT = 111_320;
 
 export interface Point {
   lat: number;

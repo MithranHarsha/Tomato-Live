@@ -1,13 +1,14 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { ErrorResponseSchema } from '../../lib/errors.js';
-import { IdParams, Uuid } from '../../lib/schemas.js';
+import { IdParams, Lat, Lng, Uuid } from '../../lib/schemas.js';
 import { assertSelfOrAdmin, requireRole } from '../auth/plugin.js';
 import { loadRiderPosition } from '../tracking/state.js';
 import { acceptOffer, listOpenOffers, rejectOffer } from './offers.service.js';
 import { loadJobs } from './jobs.js';
 import { enqueueDispatch } from './queue.js';
 import { planRoute } from './route.js';
+import { measureDemand, policyFor } from './surge.js';
 
 const OfferParams = z.object({ id: Uuid, offerId: Uuid });
 const Position = z.object({ lat: z.number(), lng: z.number() });
@@ -154,6 +155,42 @@ export const offerRoutes: FastifyPluginAsyncZod = async (app) => {
         req.log.error({ err, orderId }, 'could not queue dispatch'),
       );
       return { offer_id: offerId, order_id: orderId, status: 'REJECTED' as const };
+    },
+  );
+};
+
+export const dispatchRoutes: FastifyPluginAsyncZod = async (app) => {
+  app.get(
+    '/demand',
+    {
+      onRequest: requireRole('restaurant'),
+      schema: {
+        tags: ['dispatch'],
+        summary: 'Orders waiting around a point compared with the room riders there have',
+        description:
+          'It is a surge when at least 3 orders are waiting and they outnumber the free places. Dispatch then searches ' +
+          'further, accepts longer detours for batching and serves the longest-waiting orders first.',
+        security: [{ bearerAuth: [] }],
+        querystring: z.object({ lat: z.coerce.number().pipe(Lat), lng: z.coerce.number().pipe(Lng) }),
+        response: {
+          200: z.object({
+            surge: z.boolean(),
+            waiting_orders: z.number(),
+            free_slots: z.number(),
+            search_radius_m: z.number(),
+          }),
+          ...errors,
+        },
+      },
+    },
+    async (req) => {
+      const demand = await measureDemand(req.query);
+      return {
+        surge: demand.surge,
+        waiting_orders: demand.waitingOrders,
+        free_slots: demand.freeSlots,
+        search_radius_m: policyFor(demand).radiusM,
+      };
     },
   );
 };

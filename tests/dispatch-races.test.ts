@@ -23,6 +23,7 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   await redis.flushdb();
+  await pool.query('DELETE FROM orders');
 });
 afterAll(async () => {
   await app.close();
@@ -32,6 +33,8 @@ const setup = async (riders: number, orders: number) => {
   const actors = await createActors(app, { riders, restaurants: 1, customers: 1, rider_capacity: 2 });
   await Promise.all(actors.riders.map((r, i) => ping(app, r, north(0.1 + (i % 40) / 20))));
   const orderIds = await Promise.all(Array.from({ length: orders }, () => readyOrder(app, actors)));
+  // Long enough ago that no order gives way to another in a surge.
+  await pool.query(`UPDATE orders SET updated_at = now() - interval '1 minute'`);
   return { actors, orderIds };
 };
 
