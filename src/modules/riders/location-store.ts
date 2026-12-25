@@ -52,6 +52,17 @@ export async function getLivePosition(riderId: string, now = Date.now()): Promis
   return { riderId, lng: Number(position[0]), lat: Number(position[1]), seenAt: new Date(Number(seen)) };
 }
 
+export function onlineRiderIds(now = Date.now()): Promise<string[]> {
+  return redis.zrangebyscore(SEEN_KEY, `(${now - OFFLINE_AFTER_MS}`, '+inf');
+}
+
+/** Positions in the order the riders were given; null for any without one. */
+export async function loadPositions(riderIds: string[]): Promise<(Point | null)[]> {
+  if (riderIds.length === 0) return [];
+  const positions = await redis.geopos(GEO_KEY, ...riderIds);
+  return positions.map((p) => (p ? { lng: Number(p[0]), lat: Number(p[1]) } : null));
+}
+
 /** Which of the given riders are online. */
 export async function onlineRiders(riderIds: string[], now = Date.now()): Promise<Set<string>> {
   if (riderIds.length === 0) return new Set();

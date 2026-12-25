@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { randomUUID } from 'node:crypto';
 import { env } from './config/env.js';
@@ -14,6 +14,8 @@ import { riderRoutes } from './modules/riders/routes.js';
 import { supportRoutes } from './modules/support/routes.js';
 import { systemRoutes } from './modules/system.routes.js';
 import { trackingRoutes } from './modules/tracking/routes.js';
+
+const SLOW_REQUEST_MS = 1_000;
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
@@ -36,13 +38,22 @@ export async function buildApp(): Promise<FastifyInstance> {
           },
     genReqId: (req) => (req.headers['x-request-id'] as string | undefined) ?? randomUUID(),
     trustProxy: true,
+    logController: new LogController({ disableRequestLogging: true }),
   }).withTypeProvider<ZodTypeProvider>();
 
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 
-  app.addHook('onSend', async (req, reply) => {
+  app.addHook('onRequest', (req, reply, done) => {
     reply.header('x-request-id', req.id);
+    done();
+  });
+  // Two lines for every ping would drown out everything else, so only notable requests are logged.
+  app.addHook('onResponse', (req, reply, done) => {
+    if (reply.statusCode >= 400 || reply.elapsedTime > SLOW_REQUEST_MS) {
+      req.log.info({ req, statusCode: reply.statusCode, ms: Math.round(reply.elapsedTime) }, 'request');
+    }
+    done();
   });
 
   registerErrorHandling(app);

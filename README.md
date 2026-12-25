@@ -211,8 +211,9 @@ outnumber the places free with riders there. Dispatch then:
 ### Recovery
 
 Queue jobs only say "look at this order"; Postgres holds the actual state. Running
-a job twice is harmless, and losing one is too: every two seconds a reconciler
-re-queues any `READY` order that has no rider and no open offer. The same mechanism
+a job twice is harmless, and losing one is too: every two seconds a reconciler pairs
+`READY` orders that have no rider and no open offer with riders who have room, and
+queues those. When every rider is busy, a backlog costs almost nothing. The same mechanism
 assigns waiting orders once a rider comes online or finishes a delivery.
 
 ## Live tracking
@@ -329,8 +330,9 @@ same reason.
 | `POST /api/auth/register` | 120 per address |
 
 Over the limit, requests get `429 RATE_LIMITED` with a `Retry-After` header. Limits are
-per user because many riders can share one address. Counters live in Redis, so they hold
-across instances; if Redis is down, requests are let through.
+per user because many riders can share one address. The general limit is counted in
+memory by each instance, which keeps pings cheap. The others are counted in Redis and
+hold across instances; if Redis is down, those requests are let through.
 
 ## Simulator
 

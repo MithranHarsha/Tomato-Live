@@ -81,6 +81,8 @@ interface Rider {
   at: Point;
   carrying: Set<string>;
   ignored: Set<string>;
+  /** Planned stops, or null when they need fetching again. */
+  route: { order_id: string; type: 'pickup' | 'dropoff'; location: Point }[] | null;
 }
 
 const orders = new Map<string, Order>();
@@ -113,6 +115,7 @@ async function createCity() {
           at: randomPointNear(near, 1_500),
           carrying: new Set(),
           ignored: new Set(),
+          route: null,
         }),
       ),
     ),
@@ -210,6 +213,7 @@ async function answerOffers(rider: Rider): Promise<void> {
       }
       order.acceptedBy.push(rider.id);
       rider.carrying.add(order.id);
+      rider.route = null;
       stats.maxLoad = Math.max(stats.maxLoad, rider.carrying.size);
       if (batched) stats.batched++;
       if (rider.carrying.size > rider.capacity) problems.push(`rider ${rider.id} carries ${rider.carrying.size} orders`);
@@ -224,8 +228,11 @@ async function ping(rider: Rider): Promise<void> {
 
 /** Rides towards the next stop, and collects or hands over the food on arrival. */
 async function ride(rider: Rider, seconds: number): Promise<void> {
-  const { status, json } = await call('GET', `/api/riders/${rider.id}/route`, rider.token);
-  const stop = status === 200 ? json.stops[0] : null;
+  if (!rider.route) {
+    const { status, json } = await call('GET', `/api/riders/${rider.id}/route`, rider.token);
+    if (status === 200) rider.route = json.stops;
+  }
+  const stop = rider.route?.[0];
   if (!stop) return;
 
   const needed = rideSeconds(haversineMeters(rider.at, stop.location)) / SPEED;
@@ -242,7 +249,8 @@ async function ride(rider: Rider, seconds: number): Promise<void> {
   const next = stop.type === 'pickup' ? 'PICKED_UP' : 'DELIVERED';
   const res = await call('POST', `/api/orders/${stop.order_id}/status`, rider.token, { status: next });
   if (res.status !== 200) problems.push(`${next} of ${stop.order_id} returned ${res.status}`);
-  else if (next === 'DELIVERED') {
+  else rider.route!.shift();
+  if (res.status === 200 && next === 'DELIVERED') {
     rider.carrying.delete(stop.order_id);
     orders.get(stop.order_id)!.delivered = true;
   }

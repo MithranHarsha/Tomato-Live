@@ -4,7 +4,7 @@ import { lockOrder } from '../orders/repository.js';
 import { findNearestRiders } from '../riders/location-store.js';
 import { loadJobs } from './jobs.js';
 import { batchCost, type Job } from './route.js';
-import { measureDemand, policyFor, shouldYield, type Policy } from './surge.js';
+import { detectSurge, policyFor, shouldYield, type Policy } from './surge.js';
 
 /** A rider has this long to accept before the order moves to the next rider. */
 export const OFFER_TIMEOUT_MS = 30_000;
@@ -49,7 +49,7 @@ export async function dispatchOrder(orderId: string): Promise<DispatchOutcome> {
 
   const pickup = { lat: order.lat, lng: order.lng };
   const job = { orderId, pickup, dropoff: { lat: order.dlat, lng: order.dlng } };
-  const demand = await measureDemand(pickup);
+  const demand = await detectSurge(pickup);
   if (await shouldYield(pickup, order.ready_since, demand)) return { outcome: 'no_rider' };
 
   for (const candidate of await rankCandidates(job, pickup, policyFor(demand))) {

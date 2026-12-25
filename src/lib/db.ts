@@ -12,12 +12,25 @@ export const pool = new pg.Pool({
 
 export type Queryable = Pick<pg.PoolClient, 'query'>;
 
+const statementNames = new Map<string, string>();
+
+/** A stable name per SQL text, so Postgres parses and plans each statement once per connection. */
+function statementName(text: string): string {
+  let name = statementNames.get(text);
+  if (!name) {
+    name = `q${statementNames.size + 1}`;
+    statementNames.set(text, name);
+  }
+  return name;
+}
+
+/** Runs a prepared statement. Pass values as params, never inside the text. */
 export async function query<T extends pg.QueryResultRow = pg.QueryResultRow>(
   text: string,
   params: unknown[] = [],
   client: Queryable = pool,
 ): Promise<pg.QueryResult<T>> {
-  return client.query<T>(text, params);
+  return client.query<T>({ name: statementName(text), text, values: params });
 }
 
 /**

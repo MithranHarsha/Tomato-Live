@@ -6,6 +6,7 @@ import type { BatchLimits } from './route.js';
 
 /** A couple of waiting orders is normal; fewer than this is never a surge. */
 const MIN_WAITING = 3;
+export const SURGE_RADIUS_M = env.DISPATCH_RADIUS_M * 2;
 const MAX_RIDERS = 500;
 /** In a surge, how long a new order lets older ones go first. */
 const YIELD_MS = 3_000;
@@ -24,13 +25,29 @@ export interface Policy {
 
 const NORMAL: Policy = { radiusM: env.DISPATCH_RADIUS_M, batch: { addedShare: 0.5, delaySeconds: 5 * 60 } };
 /** Look further for riders, and accept longer detours to carry two orders at once. */
-const SURGE: Policy = { radiusM: env.DISPATCH_RADIUS_M * 2, batch: { addedShare: 0.8, delaySeconds: 8 * 60 } };
+const SURGE: Policy = { radiusM: SURGE_RADIUS_M, batch: { addedShare: 0.8, delaySeconds: 8 * 60 } };
 
 export const policyFor = ({ surge }: Demand): Policy => (surge ? SURGE : NORMAL);
 
+/** Like measureDemand, but skips counting riders when too few orders are waiting for a surge. */
+export async function detectSurge(center: Point): Promise<Demand> {
+  const waitingOrders = await countWaiting(center);
+  if (waitingOrders < MIN_WAITING) return { surge: false, waitingOrders, freeSlots: 0 };
+  return compare(waitingOrders, await countFreeSlots(center));
+}
+
 /** Compares the orders waiting for a rider around a point with the room riders there have. */
 export async function measureDemand(center: Point): Promise<Demand> {
-  const waitingOrders = await countWaiting(center);
+  return compare(await countWaiting(center), await countFreeSlots(center));
+}
+
+const compare = (waitingOrders: number, freeSlots: number): Demand => ({
+  surge: waitingOrders >= MIN_WAITING && waitingOrders > freeSlots,
+  waitingOrders,
+  freeSlots,
+});
+
+async function countFreeSlots(center: Point): Promise<number> {
   const riders = await findNearestRiders(center, NORMAL.radiusM, MAX_RIDERS);
   const { rows } = await query<{ slots: number }>(
     `SELECT coalesce(sum(greatest(0, r.capacity - r.active_orders - (
@@ -39,8 +56,7 @@ export async function measureDemand(center: Point): Promise<Demand> {
      FROM riders r WHERE r.id = ANY($1::uuid[])`,
     [riders.map((r) => r.riderId)],
   );
-  const freeSlots = rows[0]!.slots;
-  return { surge: waitingOrders >= MIN_WAITING && waitingOrders > freeSlots, waitingOrders, freeSlots };
+  return rows[0]!.slots;
 }
 
 /**

@@ -1,29 +1,14 @@
 import { Worker } from 'bullmq';
 import type { FastifyBaseLogger } from 'fastify';
-import { query } from '../../lib/db.js';
 import { createRedisConnection } from '../../lib/redis.js';
 import { repeat } from '../../lib/repeat.js';
 import { dispatchOrder, OFFER_TIMEOUT_MS } from './engine.js';
 import { DISPATCH_QUEUE, enqueueDispatch, enqueueOfferTimeout, type DispatchJob } from './queue.js';
+import { findDispatchable } from './reconcile.js';
 
 // Kept below the database pool size so that dispatch never starves API requests.
 const CONCURRENCY = 10;
 const RECONCILE_INTERVAL_MS = 2_000;
-const RECONCILE_BATCH = 500;
-
-/** READY orders that have no rider and no rider deciding on them, longest-waiting first. */
-async function findUnattendedOrders(): Promise<string[]> {
-  const { rows } = await query<{ id: string }>(
-    `SELECT o.id FROM orders o
-     WHERE o.status = 'READY' AND o.rider_id IS NULL
-       AND NOT EXISTS (SELECT 1 FROM offers f
-                       WHERE f.order_id = o.id AND f.status = 'PENDING' AND f.expires_at > clock_timestamp())
-     ORDER BY o.updated_at
-     LIMIT $1`,
-    [RECONCILE_BATCH],
-  );
-  return rows.map((r) => r.id);
-}
 
 /**
  * Starts the dispatch worker and the reconciler.
@@ -51,7 +36,7 @@ export function startDispatcher(log: FastifyBaseLogger): () => Promise<void> {
 
   const stopReconciler = repeat(
     RECONCILE_INTERVAL_MS,
-    async () => enqueueDispatch(await findUnattendedOrders()),
+    async () => enqueueDispatch(await findDispatchable()),
     (err) => log.error({ err }, 'dispatch reconciliation failed'),
   );
 

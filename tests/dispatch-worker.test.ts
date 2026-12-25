@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { pool } from '../src/lib/db.js';
 import { redis } from '../src/lib/redis.js';
+import { findDispatchable } from '../src/modules/dispatch/reconcile.js';
 import { startDispatcher } from '../src/modules/dispatch/worker.js';
 import { answerOffer, createActors, createTestApp, listOffers, north, ping, readyOrder } from './helpers.js';
 
@@ -42,6 +43,8 @@ describe('dispatch worker', () => {
   });
 
   it('schedules the timeout for 30 seconds after the offer', async () => {
+    // Riders from the test above could be offered this order as a second one on their way.
+    await redis.del('riders:geo', 'riders:seen');
     const actors = await createActors(app, { riders: 1, restaurants: 1, customers: 1 });
     await ping(app, actors.riders[0]!, north(0.01));
     await readyOrder(app, actors);
@@ -59,5 +62,31 @@ describe('dispatch worker', () => {
     await ping(app, actors.riders[0]!, { lat: 28.6, lng: 77.2 });
     const offer = await vi.waitUntil(async () => (await listOffers(app, actors.riders[0]!))[0], soon);
     expect(offer.order_id).toBe(orderId);
+  });
+});
+
+describe('finding orders worth dispatching', () => {
+  it('takes no more orders than riders have room for, longest-waiting first', async () => {
+    await stop();
+    await pool.query('DELETE FROM orders');
+    await redis.flushdb();
+    const actors = await createActors(app, { riders: 1, restaurants: 1, customers: 1, rider_capacity: 2 });
+    const ids: string[] = [];
+    for (let i = 0; i < 4; i++) ids.push(await readyOrder(app, actors));
+    expect(await findDispatchable()).toEqual([]);
+
+    await ping(app, actors.riders[0]!, north(1));
+    expect(await findDispatchable()).toEqual(ids.slice(0, 2));
+  });
+
+  it('does not let an order out of reach take a rider from a nearer one', async () => {
+    await pool.query('DELETE FROM orders');
+    await redis.flushdb();
+    const far = await createActors(app, { restaurants: 1, customers: 1, near: north(8) });
+    const near = await createActors(app, { riders: 1, restaurants: 1, customers: 1, rider_capacity: 1 });
+    await ping(app, near.riders[0]!, north(0));
+    await readyOrder(app, far);
+    const reachable = await readyOrder(app, near);
+    expect(await findDispatchable()).toContain(reachable);
   });
 });

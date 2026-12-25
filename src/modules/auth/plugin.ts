@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, onRequestAsyncHookH
 import fp from 'fastify-plugin';
 import { env } from '../../config/env.js';
 import { forbidden, unauthorized } from '../../lib/errors.js';
-import { enforceLimit } from '../../lib/rate-limit.js';
+import { enforceLocalLimit } from '../../lib/rate-limit.js';
 import type { AuthUser, Role } from './types.js';
 
 declare module 'fastify' {
@@ -16,6 +16,8 @@ async function authPlugin(app: FastifyInstance): Promise<void> {
   await app.register(jwt, {
     secret: env.JWT_SECRET,
     sign: { expiresIn: env.JWT_EXPIRES_IN },
+    // Riders send the same token every few seconds. Expiry is still checked for cached tokens.
+    verify: { cache: 5_000 },
   });
   app.decorate('signToken', (user: AuthUser) => app.jwt.sign({ sub: user.sub, role: user.role }));
 }
@@ -32,7 +34,7 @@ async function verify(req: FastifyRequest, reply: FastifyReply): Promise<void> {
   } catch {
     throw unauthorized('Invalid or expired token', 'INVALID_TOKEN');
   }
-  await enforceLimit(reply, 'user', req.user.sub, env.RATE_LIMIT_PER_MINUTE);
+  enforceLocalLimit(reply, req.user.sub, env.RATE_LIMIT_PER_MINUTE);
 }
 
 export const authenticate: onRequestAsyncHookHandler = async (req, reply) => {

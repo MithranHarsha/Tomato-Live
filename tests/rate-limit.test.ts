@@ -67,10 +67,14 @@ describe('rate limits', () => {
   });
 
   it('lets requests through when the counter is unavailable', async () => {
-    const token = (await createActors(app, { customers: 1 })).customers[0]!.token;
     vi.spyOn(redis, 'multi').mockReturnValue({
       incr: () => ({ pexpire: () => ({ exec: () => Promise.reject(new Error('down')) }) }),
     } as never);
-    expect((await me(token)).statusCode).toBe(200);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { email: 'nobody@tomato.local', password: 'wrong' },
+    });
+    expect(res.statusCode).toBe(401);
   });
 });
