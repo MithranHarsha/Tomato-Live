@@ -4,7 +4,7 @@ import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors.j
 import type { Point } from '../../lib/geo.js';
 import { toMinor } from '../../lib/money.js';
 import type { AuthUser } from '../auth/types.js';
-import { publishOrderChanged } from '../tracking/events.js';
+import { publishOrderChanged, publishRouteChanged } from '../tracking/events.js';
 import { findOrder, findOrderByKey, insertEvent, lockOrder, type OrderRow } from './repository.js';
 import type { CreateOrderInput } from './schemas.js';
 import { assertTransition, isTerminal, type OrderStatus } from './state-machine.js';
@@ -159,5 +159,6 @@ export async function changeStatus(
     return rows[0]!;
   });
   publishOrderChanged(id);
+  if (changed.rider_id) publishRouteChanged(changed.rider_id);
   return changed;
 }

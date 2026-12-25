@@ -1,6 +1,8 @@
 import { query } from '../../lib/db.js';
 import { notFound } from '../../lib/errors.js';
 import type { Point } from '../../lib/geo.js';
+import { loadJobs } from '../dispatch/jobs.js';
+import type { Job } from '../dispatch/route.js';
 import { isTerminal, type OrderStatus } from '../orders/state-machine.js';
 import { getLivePosition, OFFLINE_AFTER_MS } from '../riders/location-store.js';
 import { estimateSeconds } from './eta.js';
@@ -16,6 +18,8 @@ export interface TrackedOrder {
   dropoff: Point;
   /** Every status the order has been through, oldest first. */
   history: OrderStatus[];
+  /** The rider's unfinished orders, this one included, since other stops affect the ETA. */
+  jobs: Job[];
 }
 
 export async function loadTrackedOrder(id: string): Promise<TrackedOrder> {
@@ -44,6 +48,7 @@ export async function loadTrackedOrder(id: string): Promise<TrackedOrder> {
   );
   const row = rows[0];
   if (!row) throw notFound('Order not found', 'ORDER_NOT_FOUND');
+  const jobs = row.rider_id && !isTerminal(row.status) ? (await loadJobs([row.rider_id])).get(row.rider_id)! : [];
   return {
     id,
     status: row.status,
@@ -53,6 +58,7 @@ export async function loadTrackedOrder(id: string): Promise<TrackedOrder> {
     restaurant: { lat: row.rlat, lng: row.rlng },
     dropoff: { lat: row.dlat, lng: row.dlng },
     history: row.history,
+    jobs,
   };
 }
 

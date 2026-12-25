@@ -4,6 +4,9 @@ import { redis } from '../../lib/redis.js';
 export const orderChannel = (orderId: string) => `orders:${orderId}:changed`;
 export const riderChannel = (riderId: string) => `riders:${riderId}:location`;
 
+/** Sent on the rider channel in place of a location. */
+export const ROUTE_CHANGED = 'route';
+
 export interface LocationMessage extends Point {
   /** When the ping arrived, in ms. */
   at: number;
@@ -15,4 +18,9 @@ export interface LocationMessage extends Point {
  */
 export function publishOrderChanged(orderId: string): void {
   redis.publish(orderChannel(orderId), '').catch(() => undefined);
+}
+
+/** Tells everyone waiting for this rider that their stops changed, which moves the ETA. */
+export function publishRouteChanged(riderId: string): void {
+  redis.publish(riderChannel(riderId), ROUTE_CHANGED).catch(() => undefined);
 }

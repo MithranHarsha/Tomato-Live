@@ -82,10 +82,13 @@ export const ping = (app: FastifyInstance, rider: { id: string; token: string },
   app.inject({ method: 'POST', url: `/api/riders/${rider.id}/location`, headers: bearer(rider.token), payload: point });
 
 /** Takes an order through creation, payment and cooking using only the public API. */
-export async function readyOrder(app: FastifyInstance, actors: EvalActors): Promise<string> {
+export async function readyOrder(app: FastifyInstance, actors: EvalActors, dropoff?: object): Promise<string> {
   const restaurant = actors.restaurants[0]!;
   const { id, total } = (
-    await postOrder(app, actors.customers[0]!.token, randomUUID(), sampleOrder(restaurant.id))
+    await postOrder(app, actors.customers[0]!.token, randomUUID(), {
+      ...sampleOrder(restaurant.id),
+      ...(dropoff ? { delivery_location: dropoff } : {}),
+    })
   ).json();
   await postWebhook(app, paymentEvent(`evt-${id}`, id, total));
   await setStatus(app, id, restaurant.token, 'ACCEPTED');

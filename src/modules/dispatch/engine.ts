@@ -3,12 +3,17 @@ import { query, withTransaction } from '../../lib/db.js';
 import type { Point } from '../../lib/geo.js';
 import { lockOrder } from '../orders/repository.js';
 import { findNearestRiders } from '../riders/location-store.js';
+import { loadJobs } from './jobs.js';
+import { batchCost, type BatchLimits, type Job } from './route.js';
 
 /** A rider has this long to accept before the order moves to the next rider. */
 export const OFFER_TIMEOUT_MS = 30_000;
 
 // Only the nearest riders are considered, which bounds the work done per order.
 const MAX_CANDIDATES = 500;
+
+/** When a second order counts as being on a rider's way. */
+const BATCH_LIMITS: BatchLimits = { addedShare: 0.5, delaySeconds: 5 * 60 };
 
 export type DispatchOutcome =
   | { outcome: 'offered'; offerId: string; riderId: string }
@@ -22,6 +27,7 @@ export type DispatchOutcome =
 interface Candidate {
   riderId: string;
   distanceM: number;
+  batched: boolean;
 }
 
 /**
@@ -32,8 +38,8 @@ interface Candidate {
 export async function dispatchOrder(orderId: string): Promise<DispatchOutcome> {
   await expireOverdueOffer(orderId);
 
-  const { rows } = await query<Point & { open: boolean; offered: boolean }>(
-    `SELECT r.lat, r.lng,
+  const { rows } = await query<Point & { dlat: number; dlng: number; open: boolean; offered: boolean }>(
+    `SELECT r.lat, r.lng, o.delivery_lat AS dlat, o.delivery_lng AS dlng,
             (o.status = 'READY' AND o.rider_id IS NULL) AS open,
             EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status = 'PENDING') AS offered
      FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
@@ -44,7 +50,9 @@ export async function dispatchOrder(orderId: string): Promise<DispatchOutcome> {
   if (!order?.open) return { outcome: 'settled' };
   if (order.offered) return { outcome: 'waiting' };
 
-  for (const candidate of await rankCandidates(orderId, order)) {
+  const pickup = { lat: order.lat, lng: order.lng };
+  const job = { orderId, pickup, dropoff: { lat: order.dlat, lng: order.dlng } };
+  for (const candidate of await rankCandidates(job, pickup)) {
     const result = await tryOffer(orderId, candidate);
     if (result) return result;
   }
@@ -60,23 +68,41 @@ async function expireOverdueOffer(orderId: string): Promise<void> {
 }
 
 /**
- * Online riders in range who have room, best first. Riders who already had this
- * order go to the back of the line, so it reaches everyone before anyone twice.
+ * Online riders in range who have room, best first. That is the nearest rider,
+ * except that one already collecting or delivering along the same route comes
+ * first, since the order costs them little extra. Riders who already had this order
+ * go to the back of the line, so it reaches everyone before anyone twice.
  */
-async function rankCandidates(orderId: string, pickup: Point): Promise<Candidate[]> {
+async function rankCandidates(job: Job, pickup: Point): Promise<Candidate[]> {
   const nearby = await findNearestRiders(pickup, env.DISPATCH_RADIUS_M, MAX_CANDIDATES);
   if (nearby.length === 0) return [];
-  const { rows } = await query<Candidate>(
-    `SELECT c.id AS "riderId", c.distance AS "distanceM"
-     FROM unnest($2::uuid[], $3::float8[]) AS c(id, distance)
-     JOIN riders r ON r.id = c.id
-     WHERE r.active_orders + (SELECT count(*) FROM offers f
+  const { rows } = await query<{ id: string; active: number; tries: number }>(
+    `SELECT r.id, r.active_orders AS active,
+            (SELECT count(*) FROM offers p WHERE p.order_id = $1 AND p.rider_id = r.id) AS tries
+     FROM riders r
+     WHERE r.id = ANY($2::uuid[])
+       AND r.active_orders + (SELECT count(*) FROM offers f
                               WHERE f.rider_id = r.id AND f.status = 'PENDING'
-                                AND f.expires_at > clock_timestamp()) < r.capacity
-     ORDER BY (SELECT count(*) FROM offers p WHERE p.order_id = $1 AND p.rider_id = r.id), c.distance`,
-    [orderId, nearby.map((r) => r.riderId), nearby.map((r) => r.distanceM)],
+                                AND f.expires_at > clock_timestamp()) < r.capacity`,
+    [job.orderId, nearby.map((r) => r.riderId)],
   );
-  return rows;
+  const free = new Map(rows.map((r) => [r.id, r]));
+  const jobs = await loadJobs(rows.filter((r) => r.active > 0).map((r) => r.id));
+
+  return nearby
+    .flatMap((rider) => {
+      const state = free.get(rider.riderId);
+      if (!state) return [];
+      const added = batchCost(rider, jobs.get(rider.riderId) ?? [], job, BATCH_LIMITS);
+      return [{ riderId: rider.riderId, distanceM: rider.distanceM, batched: added !== null, tries: state.tries, added }];
+    })
+    .sort(
+      (a, b) =>
+        a.tries - b.tries ||
+        Number(b.batched) - Number(a.batched) ||
+        (a.added ?? 0) - (b.added ?? 0) ||
+        a.distanceM - b.distanceM,
+    );
 }
 
 /**
@@ -109,11 +135,11 @@ async function tryOffer(orderId: string, candidate: Candidate): Promise<Dispatch
     if (rider.active_orders + open.rows[0]!.n >= rider.capacity) return null;
 
     const inserted = await query<{ id: string }>(
-      `INSERT INTO offers (order_id, rider_id, distance_m, expires_at)
-       VALUES ($1, $2, $3, clock_timestamp() + $4 * interval '1 millisecond')
+      `INSERT INTO offers (order_id, rider_id, distance_m, batched, expires_at)
+       VALUES ($1, $2, $3, $4, clock_timestamp() + $5 * interval '1 millisecond')
        ON CONFLICT (order_id) WHERE status = 'PENDING' DO NOTHING
        RETURNING id`,
-      [orderId, candidate.riderId, candidate.distanceM, OFFER_TIMEOUT_MS],
+      [orderId, candidate.riderId, candidate.distanceM, candidate.batched, OFFER_TIMEOUT_MS],
       client,
     );
     const offer = inserted.rows[0];

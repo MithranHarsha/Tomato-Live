@@ -1,7 +1,7 @@
 import { Readable } from 'node:stream';
 import type { Subscriber } from '../../lib/pubsub.js';
 import { isTerminal, type OrderStatus } from '../orders/state-machine.js';
-import { orderChannel, riderChannel, type LocationMessage } from './events.js';
+import { orderChannel, riderChannel, ROUTE_CHANGED, type LocationMessage } from './events.js';
 import { loadRiderPosition, loadTrackedOrder, presentTracking, type TrackedOrder } from './state.js';
 
 /**
@@ -67,7 +67,8 @@ export async function openTrackingStream(
     out.push(`event: ${event}\nid: ${state.status}\ndata: ${data}\n\n`);
   };
 
-  const onLocation = (message: string) => {
+  const onRiderMessage = (message: string) => {
+    if (message === ROUTE_CHANGED) return enqueue(false);
     const next = JSON.parse(message) as LocationMessage;
     if (closed || !order || (position && next.at < position.at)) return;
     position = next;
@@ -78,7 +79,7 @@ export async function openTrackingStream(
   // An order gets at most one rider, so there is never a previous one to leave.
   const followRider = async (riderId: string) => {
     if (riderId === followedRider) return;
-    const stop = await subscriber.subscribe(riderChannel(riderId), onLocation);
+    const stop = await subscriber.subscribe(riderChannel(riderId), onRiderMessage);
     if (closed) return stop();
     stopRider = stop;
     followedRider = riderId;
@@ -102,8 +103,9 @@ export async function openTrackingStream(
       const missed: OrderStatus[] = next.history.slice(previous.history.length);
       for (const status of missed) send('status', { ...next, status });
       const otherChange = previous.riderId !== next.riderId || previous.paymentStatus !== next.paymentStatus;
+      const routeChanged = JSON.stringify(previous.jobs) !== JSON.stringify(next.jobs);
       if (missed.length === 0 && otherChange) send('status', next);
-      else if (missed.length === 0 && snapshot) send('snapshot', next);
+      else if (missed.length === 0 && (snapshot || routeChanged)) send('snapshot', next);
     } else {
       send('snapshot', next);
     }

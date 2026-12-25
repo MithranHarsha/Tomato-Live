@@ -2,7 +2,7 @@ import { query, withTransaction } from '../../lib/db.js';
 import { conflict, notFound } from '../../lib/errors.js';
 import type { Point } from '../../lib/geo.js';
 import { lockOrder } from '../orders/repository.js';
-import { publishOrderChanged } from '../tracking/events.js';
+import { publishOrderChanged, publishRouteChanged } from '../tracking/events.js';
 
 type OfferStatus = 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'EXPIRED' | 'WITHDRAWN';
 
@@ -10,6 +10,7 @@ export interface OpenOffer {
   offer_id: string;
   order_id: string;
   distance_m: number;
+  batched: boolean;
   expires_at: Date;
   pickup: Point;
   dropoff: Point;
@@ -17,7 +18,7 @@ export interface OpenOffer {
 
 export async function listOpenOffers(riderId: string): Promise<OpenOffer[]> {
   const { rows } = await query<Omit<OpenOffer, 'pickup' | 'dropoff'> & Record<'plat' | 'plng' | 'dlat' | 'dlng', number>>(
-    `SELECT f.id AS offer_id, f.order_id, f.distance_m, f.expires_at,
+    `SELECT f.id AS offer_id, f.order_id, f.distance_m, f.batched, f.expires_at,
             r.lat AS plat, r.lng AS plng, o.delivery_lat AS dlat, o.delivery_lng AS dlng
      FROM offers f
      JOIN orders o ON o.id = f.order_id
@@ -88,6 +89,7 @@ export async function acceptOffer(riderId: string, offerId: string): Promise<str
     return orderId;
   });
   publishOrderChanged(orderId);
+  publishRouteChanged(riderId);
   return orderId;
 }
 

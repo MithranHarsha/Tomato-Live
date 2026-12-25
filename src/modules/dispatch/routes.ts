@@ -3,8 +3,11 @@ import { z } from 'zod';
 import { ErrorResponseSchema } from '../../lib/errors.js';
 import { IdParams, Uuid } from '../../lib/schemas.js';
 import { assertSelfOrAdmin, requireRole } from '../auth/plugin.js';
+import { loadRiderPosition } from '../tracking/state.js';
 import { acceptOffer, listOpenOffers, rejectOffer } from './offers.service.js';
+import { loadJobs } from './jobs.js';
 import { enqueueDispatch } from './queue.js';
+import { planRoute } from './route.js';
 
 const OfferParams = z.object({ id: Uuid, offerId: Uuid });
 const Position = z.object({ lat: z.number(), lng: z.number() });
@@ -28,6 +31,7 @@ export const offerRoutes: FastifyPluginAsyncZod = async (app) => {
                 offer_id: z.string(),
                 order_id: z.string(),
                 distance_m: z.number().describe('Distance to the restaurant when the offer was made'),
+                batched: z.boolean().describe('On the way of an order you already have'),
                 pickup: Position,
                 dropoff: Position,
                 expires_at: z.string(),
@@ -46,6 +50,47 @@ export const offerRoutes: FastifyPluginAsyncZod = async (app) => {
           ...o,
           distance_m: Math.round(o.distance_m),
           expires_at: o.expires_at.toISOString(),
+        })),
+      };
+    },
+  );
+
+  app.get(
+    '/:id/route',
+    {
+      onRequest: requireRole('rider'),
+      schema: {
+        tags: ['riders'],
+        summary: 'Stops for the orders a rider has accepted, in the best order',
+        security: [{ bearerAuth: [] }],
+        params: IdParams,
+        response: {
+          200: z.object({
+            stops: z.array(
+              z.object({
+                order_id: z.string(),
+                type: z.enum(['pickup', 'dropoff']),
+                location: Position,
+                eta_seconds: z.number().describe('Until the food is collected or handed over'),
+              }),
+            ),
+          }),
+          ...errors,
+        },
+      },
+    },
+    async (req) => {
+      const { id } = req.params;
+      assertSelfOrAdmin(req.user, id);
+      const jobs = (await loadJobs([id])).get(id)!;
+      if (!jobs[0]) return { stops: [] };
+      const start = (await loadRiderPosition(id)) ?? jobs[0].pickup ?? jobs[0].dropoff;
+      return {
+        stops: planRoute(start, jobs).map((s) => ({
+          order_id: s.orderId,
+          type: s.type,
+          location: s.at,
+          eta_seconds: Math.round(s.seconds),
         })),
       };
     },

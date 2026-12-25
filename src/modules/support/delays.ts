@@ -1,5 +1,6 @@
+import { PICKUP_STOP_SECONDS, rideSeconds, travelSeconds } from '../../lib/travel.js';
 import { isTerminal } from '../orders/state-machine.js';
-import { PICKUP_STOP_SECONDS, PREP_SECONDS, rideSeconds, travelSeconds } from '../tracking/eta.js';
+import { PREP_SECONDS } from '../tracking/eta.js';
 import type { Timeline } from './timeline.js';
 
 export const DELAY_REASONS = [
