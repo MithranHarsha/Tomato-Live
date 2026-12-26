@@ -9,7 +9,8 @@ import { detectSurge, policyFor, shouldYield, type Policy } from './surge.js';
 /** A rider has this long to accept before the order moves to the next rider. */
 export const OFFER_TIMEOUT_MS = 30_000;
 
-// Only the nearest riders are considered, which bounds the work done per order.
+// Usually one of the closest riders is free, so the rest are only looked at when none is.
+const CLOSEST_RIDERS = 30;
 const MAX_CANDIDATES = 500;
 
 export type DispatchOutcome =
@@ -33,19 +34,21 @@ interface Candidate {
  * from the database, so it can run any number of times, in parallel, for one order.
  */
 export async function dispatchOrder(orderId: string): Promise<DispatchOutcome> {
-  await expireOverdueOffer(orderId);
-
-  const { rows } = await query<Point & { dlat: number; dlng: number; ready_since: Date; open: boolean; offered: boolean }>(
+  const { rows } = await query<
+    Point & { dlat: number; dlng: number; ready_since: Date; open: boolean; offered: boolean; overdue: boolean }
+  >(
     `SELECT r.lat, r.lng, o.delivery_lat AS dlat, o.delivery_lng AS dlng, o.updated_at AS ready_since,
             (o.status = 'READY' AND o.rider_id IS NULL) AS open,
-            EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status = 'PENDING') AS offered
+            f.id IS NOT NULL AS offered, coalesce(f.expires_at <= clock_timestamp(), false) AS overdue
      FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
+     LEFT JOIN offers f ON f.order_id = o.id AND f.status = 'PENDING'
      WHERE o.id = $1`,
     [orderId],
   );
   const order = rows[0];
+  if (order?.overdue) await expireOverdueOffer(orderId);
   if (!order?.open) return { outcome: 'settled' };
-  if (order.offered) return { outcome: 'waiting' };
+  if (order.offered && !order.overdue) return { outcome: 'waiting' };
 
   const pickup = { lat: order.lat, lng: order.lng };
   const job = { orderId, pickup, dropoff: { lat: order.dlat, lng: order.dlng } };
@@ -74,7 +77,18 @@ async function expireOverdueOffer(orderId: string): Promise<void> {
  * go to the back of the line, so it reaches everyone before anyone twice.
  */
 async function rankCandidates(job: Job, pickup: Point, policy: Policy): Promise<Candidate[]> {
-  const nearby = await findNearestRiders(pickup, policy.radiusM, MAX_CANDIDATES);
+  const closest = await rankNearest(CLOSEST_RIDERS, job, pickup, policy);
+  if (closest[0]?.tries === 0) return closest;
+  return rankNearest(MAX_CANDIDATES, job, pickup, policy);
+}
+
+async function rankNearest(
+  limit: number,
+  job: Job,
+  pickup: Point,
+  policy: Policy,
+): Promise<(Candidate & { tries: number })[]> {
+  const nearby = await findNearestRiders(pickup, policy.radiusM, limit);
   if (nearby.length === 0) return [];
   const { rows } = await query<{ id: string; active: number; tries: number }>(
     `SELECT r.id, r.active_orders AS active,

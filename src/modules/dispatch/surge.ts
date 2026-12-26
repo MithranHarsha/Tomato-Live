@@ -7,6 +7,7 @@ import type { BatchLimits } from './route.js';
 /** A couple of waiting orders is normal; fewer than this is never a surge. */
 const MIN_WAITING = 3;
 export const SURGE_RADIUS_M = env.DISPATCH_RADIUS_M * 2;
+const CLOSEST_RIDERS = 30;
 const MAX_RIDERS = 500;
 /** In a surge, how long a new order lets older ones go first. */
 const YIELD_MS = 3_000;
@@ -33,7 +34,9 @@ export const policyFor = ({ surge }: Demand): Policy => (surge ? SURGE : NORMAL)
 export async function detectSurge(center: Point): Promise<Demand> {
   const waitingOrders = await countWaiting(center);
   if (waitingOrders < MIN_WAITING) return { surge: false, waitingOrders, freeSlots: 0 };
-  return compare(waitingOrders, await countFreeSlots(center));
+  // The closest riders often have enough room by themselves, which settles it.
+  const closest = await countFreeSlots(center, CLOSEST_RIDERS);
+  return compare(waitingOrders, closest >= waitingOrders ? closest : await countFreeSlots(center));
 }
 
 /** Compares the orders waiting for a rider around a point with the room riders there have. */
@@ -47,8 +50,8 @@ const compare = (waitingOrders: number, freeSlots: number): Demand => ({
   freeSlots,
 });
 
-async function countFreeSlots(center: Point): Promise<number> {
-  const riders = await findNearestRiders(center, NORMAL.radiusM, MAX_RIDERS);
+async function countFreeSlots(center: Point, limit = MAX_RIDERS): Promise<number> {
+  const riders = await findNearestRiders(center, NORMAL.radiusM, limit);
   const { rows } = await query<{ slots: number }>(
     `SELECT coalesce(sum(greatest(0, r.capacity - r.active_orders - (
               SELECT count(*) FROM offers f

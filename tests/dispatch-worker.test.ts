@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { pool } from '../src/lib/db.js';
 import { redis } from '../src/lib/redis.js';
+import { dispatchOrder } from '../src/modules/dispatch/engine.js';
+import { requeueIfUnanswered } from '../src/modules/dispatch/queue.js';
 import { findDispatchable } from '../src/modules/dispatch/reconcile.js';
 import { startDispatcher } from '../src/modules/dispatch/worker.js';
 import { answerOffer, createActors, createTestApp, listOffers, north, ping, readyOrder } from './helpers.js';
@@ -43,17 +45,15 @@ describe('dispatch worker', () => {
   });
 
   it('schedules the timeout for 30 seconds after the offer', async () => {
+    const timeout = vi.spyOn(globalThis, 'setTimeout');
     // Riders from the test above could be offered this order as a second one on their way.
     await redis.del('riders:geo', 'riders:seen');
     const actors = await createActors(app, { riders: 1, restaurants: 1, customers: 1 });
     await ping(app, actors.riders[0]!, north(0.01));
     await readyOrder(app, actors);
-    const offer = await vi.waitUntil(async () => (await listOffers(app, actors.riders[0]!))[0], soon);
-    const job = await vi.waitUntil(async () => {
-      const hash = await redis.hgetall(`bull:dispatch:timeout-${offer.offer_id}`);
-      return hash.delay ? hash : undefined;
-    }, soon);
-    expect(job.delay).toBe('30000');
+    await vi.waitUntil(async () => (await listOffers(app, actors.riders[0]!))[0], soon);
+    await vi.waitUntil(() => timeout.mock.calls.some(([, ms]) => ms! >= 30_000 && ms! <= 30_100), soon);
+    timeout.mockRestore();
   });
 
   it('assigns a waiting order when a rider comes online later', async () => {
@@ -62,6 +62,30 @@ describe('dispatch worker', () => {
     await ping(app, actors.riders[0]!, { lat: 28.6, lng: 77.2 });
     const offer = await vi.waitUntil(async () => (await listOffers(app, actors.riders[0]!))[0], soon);
     expect(offer.order_id).toBe(orderId);
+  });
+});
+
+describe('an offer timing out', () => {
+  it('queues the order again only if the rider never answered', async () => {
+    await stop();
+    await pool.query('DELETE FROM orders');
+    await redis.flushdb();
+    const actors = await createActors(app, { riders: 1, restaurants: 1, customers: 1 });
+    const rider = actors.riders[0]!;
+    await ping(app, rider, north(0.1));
+    const orderId = await readyOrder(app, actors);
+    const result = await dispatchOrder(orderId);
+    if (result.outcome !== 'offered') throw new Error(result.outcome);
+    const job = `bull:dispatch:dispatch-${orderId}`;
+
+    await redis.del(job);
+    await requeueIfUnanswered(orderId, result.offerId);
+    expect(await redis.exists(job)).toBe(1);
+
+    await redis.del(job);
+    await answerOffer(app, rider, result.offerId);
+    await requeueIfUnanswered(orderId, result.offerId);
+    expect(await redis.exists(job)).toBe(0);
   });
 });
 

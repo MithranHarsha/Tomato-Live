@@ -1,4 +1,5 @@
 import { Queue } from 'bullmq';
+import { query } from '../../lib/db.js';
 import { redis } from '../../lib/redis.js';
 
 export const DISPATCH_QUEUE = 'dispatch';
@@ -21,7 +22,8 @@ export async function enqueueDispatch(orderIds: string[]): Promise<void> {
   );
 }
 
-/** Asks the worker to look at an order again once an offer has timed out. */
-export async function enqueueOfferTimeout(orderId: string, offerId: string, delayMs: number): Promise<void> {
-  await queue.add('timeout', { orderId }, { jobId: `timeout-${offerId}`, delay: delayMs });
+/** Asks the worker to move an order on, unless the rider answered the offer in time. */
+export async function requeueIfUnanswered(orderId: string, offerId: string): Promise<void> {
+  const { rowCount } = await query(`SELECT 1 FROM offers WHERE id = $1 AND status = 'PENDING'`, [offerId]);
+  if (rowCount) await enqueueDispatch([orderId]);
 }

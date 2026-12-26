@@ -162,3 +162,24 @@ describe('answering offers', () => {
     expect((await answerOffer(app, near, offerId)).json().error.code).toBe('OFFER_WITHDRAWN');
   });
 });
+
+describe('looking beyond the closest riders', () => {
+  it('reaches a free rider when the closest ones are all full or already declined', async () => {
+    await pool.query('DELETE FROM orders');
+    await redis.flushdb();
+    const actors = await createActors(app, { riders: 42, restaurants: 1, customers: 1, rider_capacity: 1 });
+    const free = actors.riders[41]!;
+    await Promise.all(actors.riders.map((r, i) => ping(app, r, north(0.1 + i * 0.05))));
+    await pool.query('UPDATE riders SET active_orders = 1 WHERE id = ANY($1::uuid[]) AND id <> $2', [
+      actors.riders.slice(1).map((r) => r.id),
+      free.id,
+    ]);
+
+    const orderId = await readyOrder(app, actors);
+    const first = await dispatchOrder(orderId);
+    expect(first).toMatchObject({ outcome: 'offered', riderId: actors.riders[0]!.id });
+    await pool.query(`UPDATE offers SET status = 'REJECTED' WHERE order_id = $1`, [orderId]);
+    // The nearest rider is free again but has declined, so the farthest one comes first.
+    expect(await dispatchOrder(orderId)).toMatchObject({ outcome: 'offered', riderId: free.id });
+  });
+});
