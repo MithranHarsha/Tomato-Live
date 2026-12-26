@@ -3,6 +3,49 @@
 Backend for a food delivery platform: order intake, asynchronous rider dispatch,
 high-frequency rider location ingestion and live order tracking.
 
+**Live:** https://tomato-live-b5dv.onrender.com ([API docs](https://tomato-live-b5dv.onrender.com/docs),
+[health](https://tomato-live-b5dv.onrender.com/health))
+
+There is no page at `/`; start with the API docs. The server is on a free plan and sleeps
+after 15 minutes without traffic. Waking it takes up to a minute, during which requests can
+fail, so open the health link first and wait for `"status":"ok"`.
+
+## What it does
+
+- **Orders:** one order per `Idempotency-Key`, and only legal status changes, each by the right role.
+- **Payments:** signed webhooks; forged, altered, old and repeated events change nothing.
+- **Dispatch:** the nearest free rider gets 30 seconds to accept, then the next one is asked.
+  An order never has two riders, and a rider never has more than they can carry.
+- **Tracking:** rider position, status and ETA over server-sent events.
+- **Support:** answers about an order come from its real data, checked before they are sent.
+- **Also:** two orders on one route, surge handling, rate limits and a load simulator.
+
+## Try it
+
+With `curl` and `jq`, against the live server:
+
+```bash
+URL=https://tomato-live-b5dv.onrender.com
+
+# A restaurant and a customer, each with a token
+ACTORS=$(curl -s -X POST $URL/api/eval/actors -H "Content-Type: application/json" \
+  -d '{"riders": 1, "restaurants": 1, "customers": 1, "near": {"lat": 12.97, "lng": 77.59}, "rider_capacity": 2}')
+CUSTOMER_TOKEN=$(echo "$ACTORS" | jq -r '.customers[0].token')
+RESTAURANT_ID=$(echo "$ACTORS" | jq -r '.restaurants[0].id')
+
+# Place an order
+ORDER_ID=$(curl -s -X POST $URL/api/orders \
+  -H "Authorization: Bearer $CUSTOMER_TOKEN" -H "Idempotency-Key: $(uuidgen)" -H "Content-Type: application/json" \
+  -d "{\"restaurant_id\": \"$RESTAURANT_ID\", \"items\": [{\"name\": \"Masala Dosa\", \"quantity\": 2, \"price\": 89.5}]}" | jq -r .id)
+
+# Ask about it
+curl -s -X POST $URL/api/support/ask \
+  -H "Authorization: Bearer $CUSTOMER_TOKEN" -H "Content-Type: application/json" \
+  -d "{\"question\": \"Where is my order?\", \"order_id\": \"$ORDER_ID\"}" | jq
+```
+
+To watch whole orders go through, from payment to delivery, run the [simulator](#simulator).
+
 ## How it fits together
 
 ```
@@ -56,7 +99,11 @@ tests/           integration tests
 
 ## Running locally
 
+Needs Node.js 22 and Docker.
+
 ```bash
+git clone https://github.com/MithranHarsha/Tomato-Live.git
+cd Tomato-Live
 cp .env.example .env
 docker compose up -d
 npm install
@@ -65,6 +112,7 @@ npm run dev
 
 Migrations run automatically on startup (`npm run migrate` runs them on demand).
 API docs are served at http://localhost:3000/docs (OpenAPI JSON at `/docs/json`).
+Set `EVAL_HOOKS_ENABLED=true` in `.env` to use the test hooks and the simulator.
 
 ## Tests
 
@@ -218,6 +266,9 @@ a job twice is harmless, and losing one is too: every two seconds a reconciler p
 queues those. When every rider is busy, a backlog costs almost nothing. The same mechanism
 assigns waiting orders once a rider comes online or finishes a delivery.
 
+Each offer's 30 seconds run on a timer in the server. If a restart loses the timer, the
+reconciler finds the expired offer and moves the order on.
+
 ## Live tracking
 
 `GET /api/orders/:id/track` streams an order as server-sent events to its customer,
@@ -259,8 +310,9 @@ the 15 second snapshot does the same, which recovers anything Redis failed to de
 **ETA:** the remaining cooking time (15 minutes from acceptance), the rider's trip to the
 restaurant, a 2 minute pickup stop and the ride to the customer, leaving out the parts
 already done. Rides assume 20 km/h over 1.3 times the straight-line distance. The estimate
-is recalculated for every event and includes any stop the rider makes for another order first. It is `null` until the restaurant accepts and once the
-order is finished. If the rider goes offline, it uses their last known position.
+is recalculated for every event and includes any stop the rider makes for another order
+first. It is `null` until the restaurant accepts and once the order is finished. If the
+rider goes offline, it uses their last known position.
 
 ## Support assistant
 
@@ -294,7 +346,8 @@ from templates filled with the same data.
   read-only and run with the caller's permissions, so no question can reach someone
   else's order.
 - **Grounding check:** the reply is compared with what the tools returned. Numbers must
-  appear in the data, and claims about status, lateness or causes must match it.
+  appear in the data, claims about status, lateness or causes must match it, and "soon"
+  needs an ETA behind it.
 - **Fallback:** a reply that fails the check is replaced by a template, as is a timeout or
   a question neither model could take. `answered_by` says which one answered.
 - **Real status:** `order.status` always comes from the database, not from the text.
@@ -351,11 +404,12 @@ every order was delivered by the one rider who accepted it and that nobody carri
 much. It exits with 1 if anything is wrong. The server needs `EVAL_HOOKS_ENABLED=true`
 and the same `PAYMENT_WEBHOOK_SECRET`.
 
-A run on a laptop with 300 orders placed in 20 seconds and 100 riders:
+Results with 300 orders and 100 riders, who check for offers once a second:
 
-| Delivered | Double assigned | Highest load | Time to offer |
-| --- | --- | --- | --- |
-| 300 of 300 in 68 s | 0 | 2 of 2 | 0.7 s median, 3.1 s p95 (riders poll every second) |
+| Server | Orders placed over | Delivered | Double assigned | Highest load | Time to offer |
+| --- | --- | --- | --- | --- | --- |
+| Live, free plan (0.1 CPU) | 115 s | 300 | 0 | 2 of 2 | 0.9 s median, 2.4 s p95 |
+| Laptop | 20 s | 300 | 0 | 2 of 2 | 0.7 s median, 3.1 s p95 |
 
 ## Deployment
 
@@ -377,7 +431,9 @@ On any other host, set these:
 | `JWT_SECRET`, `ADMIN_PASSWORD` | Long random strings |
 | `PAYMENT_WEBHOOK_SECRET` | Shared with the payment provider |
 | `EVAL_HOOKS_ENABLED` | `true` only where the test hooks are wanted |
-| `GEMINI_API_KEY` | Optional |
+| `GEMINI_API_KEY` | Optional; support answers use templates without it |
+
+[`.env.example`](.env.example) lists the remaining settings and their defaults.
 
 `GET /health` checks Postgres and Redis. On `SIGTERM` the server ends open streams and
 finishes current work before it exits.
