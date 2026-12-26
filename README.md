@@ -149,8 +149,9 @@ npm run pay -- <order_id> <total>
 
 Live positions are kept only in Redis, in two sorted sets: a GEO index and the
 time of each rider's last ping. A ping overwrites the rider's previous entry in
-both, in one round trip, so memory depends on the number of riders rather than the
-number of pings, and Postgres takes no load from them.
+both, so memory depends on the number of riders rather than the number of pings, and
+Postgres takes no load from them. Pings that arrive within 20 ms of each other are
+stored in a single round trip.
 
 A rider comes online with their first ping and goes offline after 60 seconds of
 silence. Searches check the last ping themselves, so a silent rider is never
@@ -161,7 +162,8 @@ save their final position to Postgres.
 
 When an order becomes `READY` it is queued, and a worker offers it to the nearest
 available rider within `DISPATCH_RADIUS_M` (5 km by default) of the restaurant. The
-rider has 30 seconds to accept before the order moves to the next rider.
+rider has 30 seconds to accept before the order moves to the next rider. Riders'
+checks for new offers that arrive together share one query, so polling stays cheap.
 
 | Endpoint | Purpose |
 | --- | --- |

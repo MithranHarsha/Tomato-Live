@@ -1,3 +1,4 @@
+import { batch } from '../../lib/batch.js';
 import type { Point } from '../../lib/geo.js';
 import { redis } from '../../lib/redis.js';
 import { riderChannel, type LocationMessage } from '../tracking/events.js';
@@ -7,8 +8,8 @@ import { riderChannel, type LocationMessage } from '../tracking/events.js';
  *   riders:geo   GEO index, rider id -> position   (nearest-rider search)
  *   riders:seen  rider id -> last ping, in ms      (who is online)
  *
- * A ping overwrites the rider's previous entry in both, so a ping costs one
- * O(log n) round trip, memory stays constant per rider and Postgres sees none of it.
+ * A ping overwrites the rider's previous entry in both, so memory stays constant per
+ * rider, each ping is O(log n) and Postgres sees none of it.
  */
 const GEO_KEY = 'riders:geo';
 const SEEN_KEY = 'riders:seen';
@@ -30,18 +31,32 @@ export interface NearbyRider extends RiderPosition {
 
 const isFresh = (seenMs: number, now: number) => now - seenMs < OFFLINE_AFTER_MS;
 
-/** Stores a ping and announces it to anyone tracking the rider, in one round trip. */
-export async function recordLocation(riderId: string, point: Point, now = Date.now()): Promise<void> {
-  const message: LocationMessage = { lat: point.lat, lng: point.lng, at: now };
-  // MULTI so a rider is never in one set without the other.
-  const results = await redis
-    .multi()
-    .geoadd(GEO_KEY, point.lng, point.lat, riderId)
-    .zadd(SEEN_KEY, now, riderId)
-    .publish(riderChannel(riderId), JSON.stringify(message))
-    .exec();
-  const failure = results?.find(([err]) => err)?.[0];
-  if (!results || failure) throw failure ?? new Error('rider location write was aborted');
+// A script so that a rider is never in one set without the other.
+const STORE_PINGS = `
+for i = 1, #ARGV, 6 do
+  redis.call('GEOADD', KEYS[1], ARGV[i + 1], ARGV[i + 2], ARGV[i])
+  redis.call('ZADD', KEYS[2], ARGV[i + 3], ARGV[i])
+  redis.call('PUBLISH', ARGV[i + 4], ARGV[i + 5])
+end
+`;
+
+interface Ping extends LocationMessage {
+  riderId: string;
+}
+
+// Riders ping all the time, so pings arriving together share a round trip.
+const storePing = batch<Ping, void>(async (pings) => {
+  const args = pings.flatMap(({ riderId, lat, lng, at }) => {
+    const message: LocationMessage = { lat, lng, at };
+    return [riderId, lng, lat, at, riderChannel(riderId), JSON.stringify(message)];
+  });
+  await redis.eval(STORE_PINGS, 2, GEO_KEY, SEEN_KEY, ...args);
+  return pings.map(() => undefined);
+}, 20);
+
+/** Stores a ping and announces it to anyone tracking the rider. */
+export function recordLocation(riderId: string, point: Point, now = Date.now()): Promise<void> {
+  return storePing({ riderId, lat: point.lat, lng: point.lng, at: now });
 }
 
 /** The rider's live position, or null when they are offline. */

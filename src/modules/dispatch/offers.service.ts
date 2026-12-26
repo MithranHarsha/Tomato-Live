@@ -1,3 +1,4 @@
+import { batch } from '../../lib/batch.js';
 import { query, withTransaction } from '../../lib/db.js';
 import { conflict, notFound } from '../../lib/errors.js';
 import type { Point } from '../../lib/geo.js';
@@ -16,23 +17,30 @@ export interface OpenOffer {
   dropoff: Point;
 }
 
-export async function listOpenOffers(riderId: string): Promise<OpenOffer[]> {
-  const { rows } = await query<Omit<OpenOffer, 'pickup' | 'dropoff'> & Record<'plat' | 'plng' | 'dlat' | 'dlng', number>>(
-    `SELECT f.id AS offer_id, f.order_id, f.distance_m, f.batched, f.expires_at,
+// Riders poll this constantly and mostly have no offers, so checks arriving together share a query.
+export const listOpenOffers = batch<string, OpenOffer[]>(async (riderIds) => {
+  const { rows } = await query<
+    Omit<OpenOffer, 'pickup' | 'dropoff'> & { rider_id: string } & Record<'plat' | 'plng' | 'dlat' | 'dlng', number>
+  >(
+    `SELECT f.rider_id, f.id AS offer_id, f.order_id, f.distance_m, f.batched, f.expires_at,
             r.lat AS plat, r.lng AS plng, o.delivery_lat AS dlat, o.delivery_lng AS dlng
      FROM offers f
      JOIN orders o ON o.id = f.order_id
      JOIN restaurants r ON r.id = o.restaurant_id
-     WHERE f.rider_id = $1 AND f.status = 'PENDING' AND f.expires_at > clock_timestamp()
+     WHERE f.rider_id = ANY($1::uuid[]) AND f.status = 'PENDING' AND f.expires_at > clock_timestamp()
      ORDER BY f.created_at`,
-    [riderId],
+    [[...new Set(riderIds)]],
   );
-  return rows.map(({ plat, plng, dlat, dlng, ...offer }) => ({
-    ...offer,
-    pickup: { lat: plat, lng: plng },
-    dropoff: { lat: dlat, lng: dlng },
-  }));
-}
+  const byRider = new Map<string, OpenOffer[]>(riderIds.map((id) => [id, []]));
+  for (const { rider_id, plat, plng, dlat, dlng, ...offer } of rows) {
+    byRider.get(rider_id)!.push({
+      ...offer,
+      pickup: { lat: plat, lng: plng },
+      dropoff: { lat: dlat, lng: dlng },
+    });
+  }
+  return riderIds.map((id) => byRider.get(id)!);
+}, 20);
 
 const CLOSED_OFFER: Record<Exclude<OfferStatus, 'PENDING'>, [message: string, code: string]> = {
   ACCEPTED: ['Offer was already accepted', 'OFFER_ALREADY_ACCEPTED'],
