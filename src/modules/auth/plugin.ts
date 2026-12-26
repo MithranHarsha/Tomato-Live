@@ -4,6 +4,7 @@ import fp from 'fastify-plugin';
 import { env } from '../../config/env.js';
 import { forbidden, unauthorized } from '../../lib/errors.js';
 import { enforceLocalLimit } from '../../lib/rate-limit.js';
+import { findVerified, rememberVerified } from './token-cache.js';
 import type { AuthUser, Role } from './types.js';
 
 declare module 'fastify' {
@@ -16,8 +17,6 @@ async function authPlugin(app: FastifyInstance): Promise<void> {
   await app.register(jwt, {
     secret: env.JWT_SECRET,
     sign: { expiresIn: env.JWT_EXPIRES_IN },
-    // Riders send the same token every few seconds. Expiry is still checked for cached tokens.
-    verify: { cache: 5_000 },
   });
   app.decorate('signToken', (user: AuthUser) => app.jwt.sign({ sub: user.sub, role: user.role }));
 }
@@ -28,11 +27,18 @@ export const registerAuth = fp(authPlugin, { name: 'auth' });
 
 /** Identifies the caller and counts the request against their limit. */
 async function verify(req: FastifyRequest, reply: FastifyReply): Promise<void> {
-  if (!req.headers.authorization) throw unauthorized('Missing bearer token');
-  try {
-    await req.jwtVerify();
-  } catch {
-    throw unauthorized('Invalid or expired token', 'INVALID_TOKEN');
+  const { authorization } = req.headers;
+  if (!authorization) throw unauthorized('Missing bearer token');
+  const known = findVerified(authorization);
+  if (known) {
+    req.user = known;
+  } else {
+    try {
+      const claims = await req.jwtVerify<AuthUser & { exp: number }>();
+      rememberVerified(authorization, claims, claims.exp);
+    } catch {
+      throw unauthorized('Invalid or expired token', 'INVALID_TOKEN');
+    }
   }
   enforceLocalLimit(reply, req.user.sub, env.RATE_LIMIT_PER_MINUTE);
 }
