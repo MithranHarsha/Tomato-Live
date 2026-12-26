@@ -5,7 +5,7 @@ import type { Point } from '../../lib/geo.js';
 import { toMinor } from '../../lib/money.js';
 import type { AuthUser } from '../auth/types.js';
 import { publishOrderChanged, publishRouteChanged } from '../tracking/events.js';
-import { findOrder, findOrderByKey, insertEvent, lockOrder, type OrderRow } from './repository.js';
+import { findOrder, findOrderByKey, lockOrder, type OrderRow } from './repository.js';
 import type { CreateOrderInput } from './schemas.js';
 import { assertTransition, isTerminal, type OrderStatus } from './state-machine.js';
 
@@ -61,35 +61,38 @@ export async function createOrder(
   const items = input.items.map((i) => ({ ...i, priceMinor: toMinor(i.price) }));
   const totalMinor = items.reduce((sum, i) => sum + i.priceMinor * i.quantity, 0);
 
-  const created = await withTransaction(async (client) => {
-    const inserted = await query<OrderRow>(
-      `INSERT INTO orders
+  // One statement, so the order, its items and its first event are saved together or not at all.
+  const inserted = await query<OrderRow>(
+    `WITH placed AS (
+       INSERT INTO orders
          (customer_id, restaurant_id, total_minor, delivery_lat, delivery_lng, notes, idempotency_key, request_hash)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT (customer_id, idempotency_key) DO NOTHING
-       RETURNING *`,
-      [customerId, input.restaurant_id, totalMinor, location.lat, location.lng, input.notes ?? null, key, hash],
-      client,
-    );
-    const order = inserted.rows[0];
-    if (!order) return null;
-
-    await query(
-      `INSERT INTO order_items (order_id, position, name, quantity, unit_price_minor)
-       SELECT $1, ord, name, quantity, price
-       FROM unnest($2::text[], $3::int[], $4::bigint[]) WITH ORDINALITY AS t(name, quantity, price, ord)`,
-      [order.id, items.map((i) => i.name), items.map((i) => i.quantity), items.map((i) => i.priceMinor)],
-      client,
-    );
-    await insertEvent(client, {
-      orderId: order.id,
-      from: null,
-      to: 'PLACED',
-      actorId: customerId,
-      actorRole: 'customer',
-    });
-    return order;
-  });
+       RETURNING *
+     ), items AS (
+       INSERT INTO order_items (order_id, position, name, quantity, unit_price_minor)
+       SELECT placed.id, t.ord, t.name, t.quantity, t.price
+       FROM placed, unnest($9::text[], $10::int[], $11::bigint[]) WITH ORDINALITY AS t(name, quantity, price, ord)
+     ), event AS (
+       INSERT INTO order_events (order_id, to_status, actor_id, actor_role)
+       SELECT id, status, customer_id, 'customer' FROM placed
+     )
+     SELECT * FROM placed`,
+    [
+      customerId,
+      input.restaurant_id,
+      totalMinor,
+      location.lat,
+      location.lng,
+      input.notes ?? null,
+      key,
+      hash,
+      items.map((i) => i.name),
+      items.map((i) => i.quantity),
+      items.map((i) => i.priceMinor),
+    ],
+  );
+  const created = inserted.rows[0];
   if (created) return { order: created, replayed: false };
 
   const winner = await findOrderByKey(customerId, key);
@@ -138,8 +141,12 @@ export async function changeStatus(
     }
 
     const { rows } = await query<OrderRow>(
-      'UPDATE orders SET status = $2, updated_at = now() WHERE id = $1 RETURNING *',
-      [id, to],
+      `WITH event AS (
+         INSERT INTO order_events (order_id, from_status, to_status, actor_id, actor_role, reason)
+         VALUES ($1, $3, $2, $4, $5, $6)
+       )
+       UPDATE orders SET status = $2, updated_at = now() WHERE id = $1 RETURNING *`,
+      [id, to, order.status, user.sub, user.role, reason ?? null],
       client,
     );
     if (to === 'CANCELLED') {
@@ -148,14 +155,6 @@ export async function changeStatus(
     if (isTerminal(to) && order.rider_id) {
       await query('UPDATE riders SET active_orders = active_orders - 1 WHERE id = $1', [order.rider_id], client);
     }
-    await insertEvent(client, {
-      orderId: id,
-      from: order.status,
-      to,
-      actorId: user.sub,
-      actorRole: user.role,
-      reason,
-    });
     return rows[0]!;
   });
   publishOrderChanged(id);
