@@ -43,7 +43,7 @@ describe('delay reasons', () => {
     ['SLOW_DELIVERY', { ...assigned, status: 'PICKED_UP', pickedUpAt: ago(24) }, true],
     ['RIDER_OFFLINE', { ...assigned, status: 'PICKED_UP', pickedUpAt: ago(24) }, false],
   ] as const)('%s', (reason, t, online) => {
-    expect(analyze(t, online)).toMatchObject({ delayed: true, reason });
+    expect(analyze(t, online)).toMatchObject({ delayed: true, reason, ongoing: true });
   });
 
   it('measures how late the order is', () => {
@@ -76,7 +76,7 @@ describe('delay reasons', () => {
       pickedUpAt: ago(23),
       deliveredAt: ago(15),
     }, false);
-    expect(done).toMatchObject({ delayed: true, reason: 'KITCHEN_DELAY' });
+    expect(done).toMatchObject({ delayed: true, reason: 'KITCHEN_DELAY', ongoing: false });
   });
 });
 

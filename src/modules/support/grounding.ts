@@ -21,7 +21,7 @@ const WAITS_FOR_RESTAURANT = /\b(restaurant|kitchen|accept\w*|confirm\w*)\b/i;
 const PAYMENT = /\b(pay|paid|payments?|paying|unpaid)\b/i;
 
 /** A promise of speed, which only an ETA can back up. */
-const SOON = /\b(soon|shortly|any (moment|minute)|right away|momentarily)\b/i;
+const SOON = /\b(soon|shortly|any (moment|minute)|(few|couple of) (minutes|moments)|right away|momentarily)\b/i;
 
 /** Explanations a model tends to make up. None of the tools can report these. */
 const MADE_UP_CAUSE = /\b(traffic|weather|rain\w*|storm\w*|accident|breakdown|broke down|puncture|high demand|busy|rush|staff\w*|technical)\b/i;
@@ -31,9 +31,20 @@ const NOT_A_CLAIM = /\b(not|never|no|yet|once|when|if|until|before|after|will|sh
 
 const UUID = /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi;
 const NUMBER = /\d+(?:\.\d+)?/g;
+const UNITS = 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
+const TENS = 'twenty thirty forty fifty sixty'.split(' ');
 /** Amounts of time in words, which would slip past the number check. */
-const SPELLED_TIME =
-  /\b(an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|half an)[ -](minutes?|hours?)\b/i;
+const SPELLED_TIME = new RegExp(
+  `\\b(?:(half an)|(an?)|(?:(${TENS.join('|')})(?:[ -](${UNITS.join('|')}))?|(${UNITS.join('|')})))[ -](minute|hour)s?\\b`,
+  'gi',
+);
+
+/** The minutes meant by a SPELLED_TIME match: "twenty-five minutes" is 25, "half an hour" is 30. */
+function spelledMinutes([, half, a, tens, unit, single, scale]: RegExpExecArray): number {
+  const word = (w: string | undefined) => (w ? UNITS.indexOf(w.toLowerCase()) + 1 : 0);
+  const amount = half ? 0.5 : a ? 1 : tens ? (TENS.indexOf(tens.toLowerCase()) + 2) * 10 + word(unit) : word(single);
+  return scale!.toLowerCase() === 'hour' ? amount * 60 : amount;
+}
 const STATUS_NAME = /\b(PLACED|ACCEPTED|READY|PICKED_UP|DELIVERED|CANCELLED)\b/g;
 
 /**
@@ -63,7 +74,7 @@ export function findUngrounded(answer: string, results: ToolBox['results']): str
   const numbers = new Set((data.match(NUMBER) ?? []).map(Number));
   const madeUp =
     (text.match(NUMBER) ?? []).find((n) => !numbers.has(Number(n))) ??
-    SPELLED_TIME.exec(text)?.[0] ??
+    [...text.matchAll(SPELLED_TIME)].find((m) => !numbers.has(spelledMinutes(m)))?.[0] ??
     (text.match(STATUS_NAME) ?? []).find((s) => !statuses.has(s as OrderStatus));
   if (madeUp) return `"${madeUp}" is not in the data`;
 

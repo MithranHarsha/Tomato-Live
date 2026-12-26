@@ -26,14 +26,36 @@ const meaningOf = (status: OrderStatus, paid: boolean) =>
     ? 'waiting for the customer to pay; the restaurant cannot accept the order before that'
     : STATUS_MEANING[status];
 
-export const REASON_MEANING: Record<DelayReason, string> = {
-  RESTAURANT_SLOW_TO_ACCEPT: 'the restaurant took longer than usual to accept the order',
-  KITCHEN_DELAY: 'the food took longer than usual to prepare',
-  NO_RIDER_AVAILABLE: 'no rider was free nearby when the food was ready',
-  RIDERS_DECLINED: 'the riders nearby could not take the order, so finding one took longer',
-  RIDER_SLOW_TO_PICKUP: 'the rider took longer than usual to collect the food',
-  RIDER_OFFLINE: "we have lost contact with the rider's phone",
-  SLOW_DELIVERY: 'the ride to the customer is taking longer than usual',
+/** Worded by whether the stage that caused the delay is still going on. */
+export const REASON_MEANING: Record<DelayReason, { ongoing: string; over: string }> = {
+  RESTAURANT_SLOW_TO_ACCEPT: {
+    ongoing: 'the restaurant is taking longer than usual to accept the order',
+    over: 'the restaurant took longer than usual to accept the order',
+  },
+  KITCHEN_DELAY: {
+    ongoing: 'the food is taking longer than usual to prepare',
+    over: 'the food took longer than usual to prepare',
+  },
+  NO_RIDER_AVAILABLE: {
+    ongoing: 'the food is ready but no rider is free nearby yet',
+    over: 'no rider was free nearby when the food was ready',
+  },
+  RIDERS_DECLINED: {
+    ongoing: 'the riders nearby could not take the order, so finding one is taking longer',
+    over: 'the riders nearby could not take the order, so finding one took longer',
+  },
+  RIDER_SLOW_TO_PICKUP: {
+    ongoing: 'the rider is taking longer than usual to collect the food',
+    over: 'the rider took longer than usual to collect the food',
+  },
+  RIDER_OFFLINE: {
+    ongoing: "we have lost contact with the rider's phone",
+    over: "we lost contact with the rider's phone",
+  },
+  SLOW_DELIVERY: {
+    ongoing: 'the ride to the customer is taking longer than usual',
+    over: 'the ride to the customer took longer than usual',
+  },
 };
 
 export interface OrderFacts {
@@ -109,7 +131,7 @@ async function getDelayReason(user: AuthUser, orderId: string): Promise<DelayFac
     delayed: delay.delayed,
     late_minutes: minutes(delay.lateSeconds),
     reason: delay.reason,
-    reason_meaning: delay.reason && REASON_MEANING[delay.reason],
+    reason_meaning: delay.reason && REASON_MEANING[delay.reason][delay.ongoing ? 'ongoing' : 'over'],
     eta_minutes: etaMinutes,
   };
 }

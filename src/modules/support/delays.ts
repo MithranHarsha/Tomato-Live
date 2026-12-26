@@ -28,6 +28,8 @@ export interface DelayAnalysis {
   lateSeconds: number;
   /** The biggest cause, or null when the order is on time. */
   reason: DelayReason | null;
+  /** Whether the stage behind the delay has yet to finish. */
+  ongoing: boolean;
   stages: Stage[];
 }
 
@@ -76,18 +78,21 @@ function reasonFor(stage: Stage, t: Timeline, riderOnline: boolean): DelayReason
  * that overran most.
  */
 export function analyzeDelay(t: Timeline, riderOnline: boolean, now = Date.now()): DelayAnalysis {
-  if (t.status === 'CANCELLED') return { delayed: false, lateSeconds: 0, reason: null, stages: [] };
+  if (t.status === 'CANCELLED') return { delayed: false, lateSeconds: 0, reason: null, ongoing: false, stages: [] };
 
   const stages = stagesOf(t, now);
   const overrun = (s: Stage) => s.tookSeconds - s.expectedSeconds;
   const late = stages.reduce((sum, s) => sum + (s.inProgress ? Math.max(0, overrun(s)) : overrun(s)), 0);
-  if (late < DELAY_THRESHOLD_SECONDS) return { delayed: false, lateSeconds: 0, reason: null, stages };
+  if (late < DELAY_THRESHOLD_SECONDS) {
+    return { delayed: false, lateSeconds: 0, reason: null, ongoing: false, stages };
+  }
 
   const worst = stages.reduce((a, b) => (overrun(b) > overrun(a) ? b : a));
   return {
     delayed: true,
     lateSeconds: Math.round(late),
     reason: reasonFor(worst, t, riderOnline || isTerminal(t.status)),
+    ongoing: worst.inProgress,
     stages,
   };
 }
