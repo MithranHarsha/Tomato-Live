@@ -2,7 +2,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import { env } from '../../config/env.js';
 import type { AuthUser } from '../auth/types.js';
 import { isTerminal, type OrderStatus } from '../orders/state-machine.js';
-import { generate, type Content } from './gemini.js';
+import { generate, ModelUnavailableError, type Content } from './gemini.js';
 import { findUngrounded } from './grounding.js';
 import { STATUS_MEANING, TOOL_DECLARATIONS, ToolBox, type DelayFacts, type OrderFacts } from './tools.js';
 
@@ -34,7 +34,7 @@ export interface Answer {
 /**
  * Answers a question from order data. The model picks the lookups and writes the
  * reply, and the reply is then checked against what the lookups returned. If the
- * check fails, or the model is unavailable, a template filled from the same
+ * check fails, or no model is available, a template filled from the same
  * lookups answers instead. Callers check access to `orderId` first.
  */
 export async function answerQuestion(
@@ -43,29 +43,44 @@ export async function answerQuestion(
   orderId: string | undefined,
   log: FastifyBaseLogger,
 ): Promise<Answer> {
-  if (env.GEMINI_API_KEY) {
+  for (const model of modelsToAsk()) {
     const tools = new ToolBox(user);
     try {
-      const answer = await askModel(question, orderId, tools);
+      const answer = await askModel(model, question, orderId, tools);
       // The caller named an order, so its facts are needed even if the model did not look.
       if (orderId && !tools.orders.has(orderId)) await tools.status(orderId);
       const problem = findUngrounded(answer, tools.results);
       if (!problem) return present(answer, 'model', orderId, tools);
-      log.warn({ problem }, 'support answer rejected as ungrounded');
+      log.warn({ model, problem }, 'support answer rejected as ungrounded');
+      break;
     } catch (err) {
-      log.warn({ err }, 'support model unavailable');
+      log.warn({ model, err }, 'support model unavailable');
+      // After a timeout the customer has waited long enough, so only a quick refusal is worth a second try.
+      if (!(err instanceof ModelUnavailableError)) break;
     }
   }
   const tools = new ToolBox(user);
   return present(await answerFromTemplate(question, orderId, tools), 'template', orderId, tools);
 }
 
-async function askModel(question: string, orderId: string | undefined, tools: ToolBox): Promise<string> {
+/** The models in the order they are tried. None without an API key. */
+function modelsToAsk(): string[] {
+  if (!env.GEMINI_API_KEY) return [];
+  return [...new Set([env.GEMINI_MODEL, env.GEMINI_BACKUP_MODEL])].filter(Boolean);
+}
+
+async function askModel(
+  model: string,
+  question: string,
+  orderId: string | undefined,
+  tools: ToolBox,
+): Promise<string> {
   const about = orderId ? `The question is about order ${orderId}.\n\n` : '';
   const contents: Content[] = [{ role: 'user', parts: [{ text: `${about}Customer question: ${question}` }] }];
 
   for (let turn = 1; turn <= MAX_TURNS; turn++) {
     const message = await generate({
+      model,
       system: SYSTEM,
       contents,
       tools: TOOL_DECLARATIONS,

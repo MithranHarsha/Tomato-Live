@@ -17,7 +17,11 @@ export interface Content {
   parts: Part[];
 }
 
+/** The model turned the request away at once, so another one may still take it. */
+export class ModelUnavailableError extends Error {}
+
 export interface GenerateOptions {
+  model: string;
   system: string;
   contents: Content[];
   tools: object[];
@@ -26,8 +30,8 @@ export interface GenerateOptions {
 }
 
 /** Sends one turn to Gemini and returns the model's message. Throws if there is no complete one. */
-export async function generate({ system, contents, tools, toolMode }: GenerateOptions): Promise<Content> {
-  const res = await fetch(`${BASE_URL}/${env.GEMINI_MODEL}:generateContent`, {
+export async function generate({ model, system, contents, tools, toolMode }: GenerateOptions): Promise<Content> {
+  const res = await fetch(`${BASE_URL}/${model}:generateContent`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
     body: JSON.stringify({
@@ -35,11 +39,16 @@ export async function generate({ system, contents, tools, toolMode }: GenerateOp
       contents,
       tools: [{ functionDeclarations: tools }],
       toolConfig: { functionCallingConfig: { mode: toolMode } },
-      generationConfig: { maxOutputTokens: 1024, thinkingConfig: { thinkingLevel: 'LOW' } },
+      generationConfig: { maxOutputTokens: 2048, thinkingConfig: { thinkingLevel: 'LOW' } },
     }),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
-  if (!res.ok) throw new Error(`Gemini returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  if (!res.ok) {
+    const message = `${model} returned ${res.status}: ${(await res.text()).slice(0, 600)}`;
+    // Over quota, retired or overloaded. Anything else would fail the same way on another model.
+    const unavailable = res.status === 429 || res.status === 404 || res.status >= 500;
+    throw unavailable ? new ModelUnavailableError(message) : new Error(message);
+  }
 
   const body = (await res.json()) as {
     candidates?: { content?: Content; finishReason?: string }[];

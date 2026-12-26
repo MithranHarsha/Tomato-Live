@@ -108,10 +108,12 @@ describe('support with a model', () => {
     toolConfig: { functionCallingConfig: { mode: string } };
   }
   let sent: Sent[];
+  let models: string[];
 
   /** Replaces the Gemini API with scripted replies. */
   function script(...replies: (object | Response)[]) {
-    vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
+    vi.stubGlobal('fetch', async (url: string, init: { body: string }) => {
+      models.push(/models\/(.+):/.exec(url)![1]!);
       sent.push(JSON.parse(init.body));
       const reply = replies.shift();
       if (!reply) throw new Error('unexpected call to the model');
@@ -127,6 +129,7 @@ describe('support with a model', () => {
   beforeEach(() => {
     env.GEMINI_API_KEY = 'test-key';
     sent = [];
+    models = [];
   });
 
   it('feeds real order data to the model and returns its answer', async () => {
@@ -182,7 +185,7 @@ describe('support with a model', () => {
   });
 
   it.each([
-    ['is overloaded', () => new Response('overloaded', { status: 503 })],
+    ['refuses the request', () => new Response('bad key', { status: 400 })],
     ['stops early', () => Response.json({ candidates: [{ finishReason: 'SAFETY' }] })],
     ['sends no answer', () => Response.json({ promptFeedback: { blockReason: 'OTHER' } })],
   ])('still answers when the model %s', async (_name, reply) => {
@@ -192,6 +195,32 @@ describe('support with a model', () => {
     const res = await ask(actors.customers[0]!.token, { question: 'Where is my order?' });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ answered_by: 'template', order: { id, status: 'PLACED' } });
+  });
+
+  it.each([429, 503, 404])('asks the backup model when the first one returns %i', async (status) => {
+    const actors = await setup();
+    const id = await placeOrder(actors);
+    script(
+      call('get_order_status', { order_id: id }),
+      new Response('unavailable', { status }),
+      call('get_order_status', { order_id: id }),
+      { text: 'We are waiting for your payment.' },
+    );
+    const res = (await ask(actors.customers[0]!.token, { question: 'Where is it?', order_id: id })).json();
+    expect(res).toMatchObject({ answered_by: 'model', answer: 'We are waiting for your payment.' });
+    expect(res.tools_used).toHaveLength(1);
+    // The backup starts afresh rather than from the other model's half-finished conversation.
+    expect(sent[2]!.contents).toHaveLength(1);
+    expect(models).toEqual([env.GEMINI_MODEL, env.GEMINI_MODEL, env.GEMINI_BACKUP_MODEL, env.GEMINI_BACKUP_MODEL]);
+  });
+
+  it('answers from the template when both models are unavailable', async () => {
+    const actors = await setup();
+    await placeOrder(actors);
+    script(new Response('quota', { status: 429 }), new Response('overloaded', { status: 503 }));
+    const res = await ask(actors.customers[0]!.token, { question: 'Where is my order?' });
+    expect(res.json()).toMatchObject({ answered_by: 'template', order: { status: 'PLACED' } });
+    expect(models).toEqual([env.GEMINI_MODEL, env.GEMINI_BACKUP_MODEL]);
   });
 
   it('stops a model that only calls tools', async () => {

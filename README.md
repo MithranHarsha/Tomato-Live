@@ -284,8 +284,9 @@ curl -X POST http://localhost:3000/api/support/ask \
 
 `order_id` is optional; without it the assistant looks at your most recent orders.
 
-Set `GEMINI_API_KEY` to have a Gemini model (`GEMINI_MODEL`) answer. Without a key,
-answers come from templates filled with the same data.
+Set `GEMINI_API_KEY` to have a Gemini model (`GEMINI_MODEL`) answer. If it is over its
+quota or overloaded, `GEMINI_BACKUP_MODEL` is asked instead. Without a key, answers come
+from templates filled with the same data.
 
 ### Why it cannot invent a status
 
@@ -294,8 +295,8 @@ answers come from templates filled with the same data.
   else's order.
 - **Grounding check:** the reply is compared with what the tools returned. Numbers must
   appear in the data, and claims about status, lateness or causes must match it.
-- **Fallback:** a reply that fails the check is replaced by a template, as is any error or
-  timeout from the model. `answered_by` says which one answered.
+- **Fallback:** a reply that fails the check is replaced by a template, as is a timeout or
+  a question neither model could take. `answered_by` says which one answered.
 - **Real status:** `order.status` always comes from the database, not from the text.
 
 Questions and the looked-up facts (order ids, status, total, ETA, restaurant name,

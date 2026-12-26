@@ -26,6 +26,7 @@ const EnvSchema = z.object({
   /** Without a key, support questions are answered from templates instead of the model. */
   GEMINI_API_KEY: z.string().trim().default(''),
   GEMINI_MODEL: z.string().trim().min(1).default('gemini-3.5-flash-lite'),
+  GEMINI_BACKUP_MODEL: z.string().trim().default('gemini-3.6-flash'),
 
   /** Requests per minute for each signed-in user. High enough for a restaurant's rush hour. */
   RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(1_200),
