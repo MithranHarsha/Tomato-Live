@@ -20,6 +20,12 @@ export const STATUS_MEANING: Record<OrderStatus, string> = {
   CANCELLED: 'the order was cancelled',
 };
 
+/** An unpaid order waits for the customer, not for the restaurant. */
+const meaningOf = (status: OrderStatus, paid: boolean) =>
+  status === 'PLACED' && !paid
+    ? 'waiting for the customer to pay; the restaurant cannot accept the order before that'
+    : STATUS_MEANING[status];
+
 export const REASON_MEANING: Record<DelayReason, string> = {
   RESTAURANT_SLOW_TO_ACCEPT: 'the restaurant took longer than usual to accept the order',
   KITCHEN_DELAY: 'the food took longer than usual to prepare',
@@ -44,6 +50,8 @@ export interface OrderFacts {
 export interface DelayFacts {
   order_id: string;
   status: OrderStatus;
+  status_meaning: string;
+  payment_received: boolean;
   delayed: boolean;
   late_minutes: number;
   reason: DelayReason | null;
@@ -54,6 +62,7 @@ export interface DelayFacts {
 export interface OrderSummary {
   order_id: string;
   status: OrderStatus;
+  payment_received: boolean;
   restaurant: string;
   placed_minutes_ago: number;
 }
@@ -69,18 +78,19 @@ async function lookUp(user: AuthUser, orderId: string) {
     order,
     timeline,
     status: tracked.status,
+    paid: order.payment_status === 'PAID',
     riderOnline: rider?.online ?? false,
     etaMinutes: eta_seconds === null ? null : Math.max(1, minutes(eta_seconds)),
   };
 }
 
 async function getOrderStatus(user: AuthUser, orderId: string): Promise<OrderFacts> {
-  const { order, timeline, status, etaMinutes } = await lookUp(user, orderId);
+  const { order, timeline, status, paid, etaMinutes } = await lookUp(user, orderId);
   return {
     order_id: orderId,
     status,
-    status_meaning: STATUS_MEANING[status],
-    payment_received: order.payment_status === 'PAID',
+    status_meaning: meaningOf(status, paid),
+    payment_received: paid,
     total: fromMinor(order.total_minor),
     rider_assigned: order.rider_id !== null,
     eta_minutes: etaMinutes,
@@ -89,11 +99,13 @@ async function getOrderStatus(user: AuthUser, orderId: string): Promise<OrderFac
 }
 
 async function getDelayReason(user: AuthUser, orderId: string): Promise<DelayFacts> {
-  const { timeline, status, riderOnline, etaMinutes } = await lookUp(user, orderId);
+  const { timeline, status, paid, riderOnline, etaMinutes } = await lookUp(user, orderId);
   const delay = analyzeDelay(timeline, riderOnline);
   return {
     order_id: orderId,
     status,
+    status_meaning: meaningOf(status, paid),
+    payment_received: paid,
     delayed: delay.delayed,
     late_minutes: minutes(delay.lateSeconds),
     reason: delay.reason,
@@ -105,7 +117,7 @@ async function getDelayReason(user: AuthUser, orderId: string): Promise<DelayFac
 /** The caller's latest orders, unfinished ones first. */
 async function listMyOrders(user: AuthUser): Promise<{ orders: OrderSummary[] }> {
   const { rows } = await query<OrderSummary>(
-    `SELECT o.id AS order_id, o.status, r.name AS restaurant,
+    `SELECT o.id AS order_id, o.status, o.payment_status = 'PAID' AS payment_received, r.name AS restaurant,
             round(extract(epoch FROM now() - o.created_at) / 60)::int AS placed_minutes_ago
      FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
      WHERE $1 IN (o.customer_id, o.restaurant_id, o.rider_id)

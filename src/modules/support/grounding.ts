@@ -16,6 +16,13 @@ const STATUS_CLAIMS: [RegExp, OrderStatus[]][] = [
 const LATE = /\b(late|delayed|behind schedule|overdue)\b/i;
 const ON_TIME = /\b(on time|on schedule|on track|no delay)\b|\b(not|n['’]t) (\w+ )?(late|delayed)\b/i;
 
+/** Before payment the restaurant has nothing to act on, so an answer has to mention the payment. */
+const WAITS_FOR_RESTAURANT = /\b(restaurant|kitchen|accept\w*|confirm\w*)\b/i;
+const PAYMENT = /\b(pay|paid|payments?|paying|unpaid)\b/i;
+
+/** A promise of speed, which only an ETA can back up. */
+const SOON = /\b(soon|shortly|any (moment|minute)|right away|momentarily)\b/i;
+
 /** Explanations a model tends to make up. None of the tools can report these. */
 const MADE_UP_CAUSE = /\b(traffic|weather|rain\w*|storm\w*|accident|breakdown|broke down|puncture|high demand|busy|rush|staff\w*|technical)\b/i;
 
@@ -44,6 +51,10 @@ export function findUngrounded(answer: string, results: ToolBox['results']): str
   const statuses = new Set(seen.map((o) => o.status));
   const delays = byId.flatMap((r) => ('delayed' in r ? [r.delayed] : []));
 
+  const open = seen.filter((o) => o.status !== 'DELIVERED' && o.status !== 'CANCELLED');
+  const unpaid = open.length > 0 && open.every((o) => !o.payment_received);
+  const hasEta = byId.some((o) => o.eta_minutes !== null);
+
   // The phrases here only cover English.
   if (/[^\P{L}\p{Script=Latin}]/u.test(answer)) return 'not written in English';
 
@@ -58,6 +69,10 @@ export function findUngrounded(answer: string, results: ToolBox['results']): str
 
   const cause = MADE_UP_CAUSE.exec(text)?.[0];
   if (cause && !data.toLowerCase().includes(cause.toLowerCase())) return `"${cause}" is not in the data`;
+
+  if (unpaid && WAITS_FOR_RESTAURANT.test(text) && !PAYMENT.test(text)) return 'leaves out that the order is unpaid';
+  const promise = SOON.exec(text)?.[0];
+  if (promise && open.length > 0 && !hasEta) return `"${promise}", but there is no ETA`;
 
   for (const clause of text.split(/[.!?;,\n]+|\b(?:and|but|so|because)\b/)) {
     if (ON_TIME.test(clause)) {

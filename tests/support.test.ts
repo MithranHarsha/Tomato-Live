@@ -150,6 +150,19 @@ describe('support with a model', () => {
     });
   });
 
+  it('tells the model that an unpaid order is waiting for the payment', async () => {
+    const actors = await setup();
+    const id = await placeOrder(actors);
+    const unpaid = { payment_received: false, status_meaning: expect.stringContaining('waiting for the customer to pay') };
+    for (const tool of ['get_order_status', 'get_delay_reason']) {
+      sent = [];
+      script(call(tool, { order_id: id }), { text: 'Your order is waiting for the restaurant to accept it.' });
+      const res = (await ask(actors.customers[0]!.token, { question: 'Why the wait?', order_id: id })).json();
+      expect(sent[1]!.contents.at(-1)!.parts[0]!.functionResponse.response).toMatchObject(unpaid);
+      expect(res).toMatchObject({ answered_by: 'template', answer: expect.stringContaining('not received the payment') });
+    }
+  });
+
   it('replaces an invented status with the truth', async () => {
     const actors = await setup();
     const id = await placeOrder(actors);
@@ -205,12 +218,15 @@ describe('grounding check', () => {
   const delay = (s: OrderFacts['status'], late: number): DelayFacts => ({
     order_id: randomUUID(),
     status: s,
+    status_meaning: '',
+    payment_received: true,
     delayed: late > 0,
     late_minutes: late,
     reason: late > 0 ? 'KITCHEN_DELAY' : null,
     reason_meaning: late > 0 ? 'the food took longer than usual to prepare' : null,
     eta_minutes: 12,
   });
+  const placed = (paid: boolean): OrderFacts => ({ ...status('PLACED', null), payment_received: paid });
 
   it.each([
     ['Your rider has your food and is on the way to you. It should arrive in about 12 minutes.', status('PICKED_UP')],
@@ -221,6 +237,10 @@ describe('grounding check', () => {
     ['Your order is about 9 minutes late because the food took longer to prepare.', delay('READY', 9)],
     ["Your order isn't late, and the restaurant is preparing it.", delay('ACCEPTED', 0)],
     ['Your order is not running late.', delay('ACCEPTED', 0)],
+    ['We are waiting for your payment before the restaurant can accept your order.', placed(false)],
+    ['We are waiting for the restaurant to accept your order.', placed(true)],
+    ['Your rider will be with you soon, in about 12 minutes.', status('PICKED_UP')],
+    ['Your order has been delivered. We hope to see you again soon!', status('DELIVERED', null)],
   ])('allows: %s', (answer, facts) => {
     expect(findUngrounded(answer, [facts])).toBeNull();
   });
@@ -236,6 +256,8 @@ describe('grounding check', () => {
     ['It is 9 minutes late due to heavy traffic.', delay('READY', 9)],
     ['Your order is right on time.', delay('READY', 9)],
     ['Your order is running late.', delay('READY', 0)],
+    ['Your order is placed and waiting for the restaurant to accept it.', placed(false)],
+    ['Your order has been placed. It should be on its way soon!', placed(true)],
     ['आपका ऑर्डर पहुंच गया है', status('READY')],
   ])('refuses: %s', (answer, facts) => {
     expect(findUngrounded(answer, [facts])).not.toBeNull();
