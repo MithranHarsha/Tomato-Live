@@ -271,6 +271,7 @@ describe('grounding check', () => {
     ['Your order is not running late.', delay('ACCEPTED', 0)],
     ['We are waiting for your payment before the restaurant can accept your order.', placed(false)],
     ['We are waiting for the restaurant to accept your order.', placed(true)],
+    ["Once you pay, we'll get it on the way!", placed(false)],
     ['Your rider will be with you soon, in about 12 minutes.', status('PICKED_UP')],
     ['Your order has been delivered. We hope to see you again soon!', status('DELIVERED', null)],
   ])('allows: %s', (answer, facts) => {

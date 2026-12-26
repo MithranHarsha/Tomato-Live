@@ -27,7 +27,7 @@ const SOON = /\b(soon|shortly|any (moment|minute)|(few|couple of) (minutes|momen
 const MADE_UP_CAUSE = /\b(traffic|weather|rain\w*|storm\w*|accident|breakdown|broke down|puncture|high demand|busy|rush|staff\w*|technical)\b/i;
 
 /** Clauses about what has not happened, or only might, are not claims that it did. */
-const NOT_A_CLAIM = /\b(not|never|no|yet|once|when|if|until|before|after|will|should|would|can|could|to be)\b|n['’]t\b/i;
+const NOT_A_CLAIM = /\b(not|never|no|yet|once|when|if|until|before|after|will|should|would|can|could|to be)\b|(n['’]t|['’]ll)\b/i;
 
 const UUID = /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi;
 const NUMBER = /\d+(?:\.\d+)?/g;
