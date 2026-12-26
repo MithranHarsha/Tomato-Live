@@ -42,9 +42,23 @@ const TRACKED = 20;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const problems: string[] = [];
 let serverErrors = 0;
+let connectionRetries = 0;
+
+/** Retries only when no connection was opened, since such a request cannot have been processed. */
+async function connect(url: string, init: RequestInit): Promise<Response> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetch(url, init);
+    } catch (err) {
+      const code = ((err as Error).cause as { code?: string } | undefined)?.code;
+      if (code !== 'UND_ERR_CONNECT_TIMEOUT' || attempt === 3) throw err;
+      connectionRetries++;
+    }
+  }
+}
 
 async function call(method: string, path: string, token?: string, body?: unknown, headers: Record<string, string> = {}) {
-  const res = await fetch(BASE + path, {
+  const res = await connect(BASE + path, {
     method,
     headers: {
       ...(body === undefined ? {} : { 'content-type': 'application/json' }),
@@ -326,7 +340,8 @@ Time to offer    ${percentile(offerWaits, 0.5)} ms median, ${percentile(offerWai
 Offers           ${stats.rejected} rejected, ${stats.ignored} left to expire, ${stats.refused} accepts refused
 Location pings   ${stats.pings}
 Tracking events  ${stats.trackingEvents} on ${TRACKED} followed orders
-Server errors    ${serverErrors}`);
+Server errors    ${serverErrors}
+Connections      ${connectionRetries} retried`);
 
 if (serverErrors > 0) problems.push(`${serverErrors} server errors`);
 if (orders.size < ORDERS) problems.push(`only ${orders.size} orders could be placed`);
